@@ -87,3 +87,57 @@ function seo_check(array $p): array {
   return ['score' => (int)round($got / max(1, $max) * 100), 'checks' => $c, 'words' => $words];
 }
 function score_class(int $s): string { return $s >= 80 ? 'good' : ($s >= 55 ? 'ok' : 'bad'); }
+
+/* ---------- SEO rules shared by the writer and the fixer (keep in sync with seo_check) ---------- */
+function is_image_check(string $label): bool { return str_starts_with($label, 'Featured image') || str_contains($label, 'images in content'); }
+function text_fails(array $chk): array { return array_values(array_filter($chk['checks'], fn($c) => !$c[2] && !is_image_check($c[3]))); }
+function internal_link_list(int $excludeId = 0, int $limit = 40): string {
+  $st = db()->prepare("SELECT title, slug FROM posts WHERE status='published' AND type='post' AND id<>? ORDER BY published_at DESC LIMIT $limit"); $st->execute([$excludeId]);
+  $rows = $st->fetchAll();
+  return $rows ? implode("\n", array_map(fn($r) => "- {$r['title']} → /{$r['slug']}", $rows)) : '(no other articles published yet — skip internal links)';
+}
+function seo_rules(int $words): string {
+  $site = s('site_name'); $sep = s('seo_title_sep'); $max = max(30, 65 - mb_strlen(" $sep $site"));
+  return "GOOGLE SEO REQUIREMENTS (every one must pass):\n" .
+    "1. meta_title: starts with the focus keyword, 35–{$max} characters (the site appends \" $sep $site\").\n" .
+    "2. meta_description: 140–158 characters, contains the focus keyword, ends with a reason to click.\n" .
+    "3. The focus keyword appears in the first sentence of the article.\n" .
+    "4. At least 6 <h2> headings; the exact focus keyword appears in at least 2 of them.\n" .
+    "5. At least " . max(1200, $words) . " words of genuinely useful text (no filler, no repetition).\n" .
+    "6. Readability: average sentence length under 18 words; paragraphs of 1–3 sentences.\n" .
+    "7. Add 2–4 internal links to the related articles listed below using <a href=\"/slug\">natural anchor text</a> — only these URLs, never invent one.\n" .
+    "8. excerpt: 1–2 sentences, 120–200 characters.\n" .
+    "9. Helpful content: answer the search intent early, include specifics, steps, pros/cons, a comparison or quick-facts table, an FAQ (4–6 <h3> questions people really ask), and a clear conclusion. Show expertise and honesty; no fake stats, prices or quotes.\n";
+}
+function ai_fix_post(array $p, array $audit = []): array {
+  $chk = seo_check($p); $kw = $p['focus_kw'] ?: ($audit['suggested_keyword'] ?? '');
+  $fails = array_map(fn($c) => "- {$c[3]}: {$c[4]}", text_fails($chk));
+  $issues = array_map(fn($i) => '- [' . ($i['severity'] ?? '') . '] ' . ($i['issue'] ?? '') . ' → ' . ($i['fix'] ?? ''), $audit['issues'] ?? []);
+  $missing = $audit['missing_topics'] ?? [];
+  $words = max(1200, $chk['words']);
+  $prompt = "Improve this existing blog post so it fully satisfies Google's SEO and helpful-content expectations and scores 100 on our checker. Keep the same topic, facts, tone and language, and keep everything that is already good.\n\n" .
+    "Title: {$p['title']}\nFocus keyword: " . ($kw ?: '(choose the best one for this article)') . "\nCurrent SEO title: " . ($p['meta_title'] ?: '(none)') . "\nCurrent meta description: " . ($p['meta_desc'] ?: '(none)') . "\nCurrent excerpt: " . ($p['excerpt'] ?: '(none)') .
+    "\n\nFailed automatic checks:\n" . ($fails ? implode("\n", $fails) : 'none') .
+    "\n\nIssues from the SEO review:\n" . ($issues ? implode("\n", $issues) : 'none') .
+    ($missing ? "\n\nMissing topics to add:\n- " . implode("\n- ", $missing) : '') .
+    "\n\n" . seo_rules($words) . "\nRelated articles for internal links:\n" . internal_link_list((int)$p['id']) .
+    "\n\nSTRICT RULES:\n- Keep every <img ...> tag exactly as it is, in the same section.\n- Keep every {{aff}}…{{/aff}} and {{cta}} marker exactly as written (you may move them to a better sentence).\n- HTML only: <p>, <h2>, <h3>, <ul>/<ol>/<li>, <strong>, <em>, <a>, <table>/<thead>/<tbody>/<tr>/<th>/<td>, <blockquote>, <img>. No <h1>, no inline styles, no scripts.\n- Don't number headings yourself.\n\nCurrent article HTML:\n" . $p['intro'] . $p['content'] .
+    "\n\nReturn ONLY valid JSON: {\"content_html\": \"the full improved article\", \"meta_title\": \"...\", \"meta_description\": \"...\", \"excerpt\": \"...\", \"focus_keyword\": \"...\", \"changes\": [\"short list of what you changed\"]}";
+  [$out, $err] = ai_json('You are a senior SEO editor who improves articles without losing their meaning. You follow every requirement and the output format exactly.', $prompt, 24000, 'medium', 'fix');
+  if ($err) return [null, $err];
+  if (empty($out['content_html']) || mb_strlen(strip_tags($out['content_html'])) < 200) return [null, 'AI returned an incomplete article — nothing was changed.'];
+  return [$out, null];
+}
+/** Save a fixed version: backs up the old one, keeps images/markers, updates slug for drafts. Returns new score. */
+function apply_fix(array $p, array $out): int {
+  db()->prepare('UPDATE posts SET prev_version=? WHERE id=?')->execute([json_encode(['intro' => $p['intro'], 'content' => $p['content'], 'meta_title' => $p['meta_title'], 'meta_desc' => $p['meta_desc'], 'excerpt' => $p['excerpt'], 'focus_kw' => $p['focus_kw'], 'at' => now()], JSON_UNESCAPED_UNICODE), $p['id']]);
+  $kw = trim($out['focus_keyword'] ?? '') ?: $p['focus_kw'];
+  $slug = $p['slug'];
+  if ($kw !== '' && !str_contains($slug, slugify($kw)) && $p['status'] !== 'published') {
+    $new = slugify($kw); $c = db()->prepare('SELECT COUNT(*) FROM posts WHERE slug=? AND id<>?'); $c->execute([$new, $p['id']]); if (!$c->fetchColumn()) $slug = $new;
+  }
+  db()->prepare('UPDATE posts SET intro=?, content=?, meta_title=?, meta_desc=?, excerpt=?, focus_kw=?, slug=?, updated_at=? WHERE id=?')->execute(['', $out['content_html'],
+    mb_substr(trim($out['meta_title'] ?? $p['meta_title']), 0, 70), mb_substr(trim($out['meta_description'] ?? $p['meta_desc']), 0, 170), mb_substr(trim($out['excerpt'] ?? $p['excerpt']), 0, 300), $kw, $slug, now(), $p['id']]);
+  $st = db()->prepare('SELECT * FROM posts WHERE id=?'); $st->execute([$p['id']]);
+  return seo_check($st->fetch())['score'];
+}
