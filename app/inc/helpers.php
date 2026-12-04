@@ -48,7 +48,7 @@ function defaults(): array {
     'seo_org_name' => 'Talk Fellas', 'seo_org_logo' => '',
     'robots_extra' => '',
     'ai_api_key' => '', 'ai_model' => 'claude-opus-5-5', 'ai_words' => '1500', 'ai_language' => 'English', 'ai_tone' => 'friendly, helpful and trustworthy',
-    'cta_eyebrow' => 'READY TO EXPLORE?', 'track_clicks' => '1', 'ai_autofix' => '1',
+    'cta_eyebrow' => 'READY TO EXPLORE?', 'track_clicks' => '1', 'ai_autofix' => '1', 'ai_total_budget' => '0',
   ];
 }
 function s(string $k): string {

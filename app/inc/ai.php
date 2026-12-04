@@ -11,7 +11,32 @@ function ai_log(string $action, string $model, array $u, bool $ok): void {
     ->execute([(int)($_SESSION['uid'] ?? 0), $action, $model, $in + $cw + $cr, $out, $cw + $cr, $cost, (int)$ok, now()]);
   $GLOBALS['AI_LAST_USAGE_ID'] = (int)db()->lastInsertId();
 }
+/* ---------- Per-user AI budgets ---------- */
+function ai_spent(int $uid, string $period = 'month'): float {
+  $w = $period === 'total' ? '' : " AND strftime('%Y-%m', created_at) = strftime('%Y-%m','now','localtime')";
+  $st = db()->prepare("SELECT COALESCE(SUM(cost),0) FROM ai_usage WHERE user_id=?$w"); $st->execute([$uid]); return (float)$st->fetchColumn();
+}
+function ai_budget(int $uid): array { // [limit (-1 = unlimited), spent, remaining, period]
+  $st = db()->prepare('SELECT ai_limit, ai_period FROM users WHERE id=?'); $st->execute([$uid]); $u = $st->fetch() ?: ['ai_limit' => 0, 'ai_period' => 'month'];
+  $lim = (float)$u['ai_limit']; $per = $u['ai_period'] ?: 'month'; $spent = ai_spent($uid, $per);
+  return [$lim, $spent, $lim < 0 ? INF : max(0, $lim - $spent), $per];
+}
+function ai_estimate(string $action): float { // expected cost of one request, from recent history
+  $st = db()->prepare("SELECT AVG(cost) FROM (SELECT cost FROM ai_usage WHERE action=? AND ok=1 ORDER BY id DESC LIMIT 20)"); $st->execute([$action]);
+  $avg = (float)$st->fetchColumn(); $def = ['write' => 0.15, 'fix' => 0.15, 'audit' => 0.06][$action] ?? 0.05;
+  return round(max($avg, $def * 0.5) * 1.1, 3);
+}
+function ai_total_left(): float { // site-wide monthly cap (0 = none)
+  $cap = (float)s('ai_total_budget'); if ($cap <= 0) return INF;
+  $sp = (float)db()->query("SELECT COALESCE(SUM(cost),0) FROM ai_usage WHERE strftime('%Y-%m', created_at) = strftime('%Y-%m','now','localtime')")->fetchColumn();
+  return max(0, $cap - $sp);
+}
 function ai_call(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium', string $action = 'ai'): array {
+  $uid = (int)($_SESSION['uid'] ?? 0);
+  [$lim, $spent, $left, $per] = ai_budget($uid);
+  $need = ai_estimate($action);
+  if ($left < $need) return [null, 'Not enough AI budget for this (about $' . number_format($need, 2) . ' needed, $' . number_format(max(0, $left), 2) . ' left' . ($per === 'month' ? ' this month' : '') . '). Ask an administrator to increase your budget.'];
+  if (ai_total_left() < $need) return [null, 'The site’s monthly AI budget is used up. Ask an administrator to increase it in Settings → AI & Tracking.'];
   $key = s('ai_api_key'); if ($key === '') return [null, 'No API key set (Settings → AI & Tracking).'];
   if (!function_exists('curl_init')) return [null, 'PHP curl extension is missing on the server.'];
   $model = s('ai_model') ?: 'claude-opus-5-5';

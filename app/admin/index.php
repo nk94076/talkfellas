@@ -16,7 +16,7 @@ function field(string $name, string $label, string $type = 'text', string $val =
     'check' => "<label class=\"check\"><input type=\"hidden\" name=\"$n\" value=\"0\"><input type=\"checkbox\" name=\"$n\" value=\"1\" " . ($val === '1' ? 'checked' : '') . "> $label</label>",
     'image' => "<label>$label$h</label><div class=\"imgf\"><input name=\"$n\" value=\"$v\" placeholder=\"Image URL\"><button type=\"button\" class=\"button\" onclick=\"pick(this)\">Upload</button><img class=\"prev\" src=\"$v\" alt=\"\"></div>",
     'color' => "<label>$label<input type=\"color\" name=\"$n\" value=\"$v\" style=\"height:42px;padding:4px\"></label>",
-    default => "<label>$label$h<input type=\"$type\" name=\"$n\" value=\"$v\"></label>",
+    default => "<label>$label$h<input type=\"$type\" name=\"$n\" value=\"$v\"" . ($type === 'number' ? ' step="any" min="0"' : '') . "></label>",
   };
 }
 $ICONS = ['laptop' => 'Technology', 'plane' => 'Travel', 'heart' => 'Health', 'leaf' => 'Lifestyle', 'star' => 'Reviews', 'briefcase' => 'Business', 'cap' => 'Education',
@@ -147,11 +147,12 @@ if ($a === 'user-save' && $post) {
   if (!preg_match('/^[A-Za-z0-9_.@-]{3,40}$/', $un)) go('a=users' . ($id ? "&id=$id" : ''), 'Username: 3–40 letters, numbers or . _ - @');
   if (!$id && strlen($pw) < 10) go('a=users', 'Password must be at least 10 characters.');
   if ($id === $uid && $role !== 'admin') go('a=users', 'You cannot remove your own admin role.');
+  $limRaw = trim($_POST['ai_limit'] ?? ''); $lim = $limRaw === '' ? -1 : max(0, round((float)$limRaw, 2)); $per = ($_POST['ai_period'] ?? '') === 'total' ? 'total' : 'month';
   try {
     if ($id) {
-      db()->prepare('UPDATE users SET username=?, name=?, email=?, role=? WHERE id=?')->execute([$un, trim($_POST['name'] ?? ''), trim($_POST['email'] ?? ''), $role, $id]);
+      db()->prepare('UPDATE users SET username=?, name=?, email=?, role=?, ai_limit=?, ai_period=? WHERE id=?')->execute([$un, trim($_POST['name'] ?? ''), trim($_POST['email'] ?? ''), $role, $lim, $per, $id]);
       if ($pw !== '') { if (strlen($pw) < 10) go("a=users&id=$id", 'Password must be at least 10 characters.'); db()->prepare('UPDATE users SET pass_hash=? WHERE id=?')->execute([password_hash($pw, PASSWORD_DEFAULT), $id]); }
-    } else db()->prepare('INSERT INTO users (username, pass_hash, name, email, role) VALUES (?,?,?,?,?)')->execute([$un, password_hash($pw, PASSWORD_DEFAULT), trim($_POST['name'] ?? ''), trim($_POST['email'] ?? ''), $role]);
+    } else db()->prepare('INSERT INTO users (username, pass_hash, name, email, role, ai_limit, ai_period) VALUES (?,?,?,?,?,?,?)')->execute([$un, password_hash($pw, PASSWORD_DEFAULT), trim($_POST['name'] ?? ''), trim($_POST['email'] ?? ''), $role, $lim, $per]);
   } catch (PDOException) { go('a=users', 'That username is already taken.'); }
   go('a=users', 'User saved ✓');
 }
@@ -372,7 +373,7 @@ if ($a === 'dashboard') {
       ['social_x', 'X / Twitter URL', 'url'], ['social_facebook', 'Facebook URL', 'url'], ['social_instagram', 'Instagram URL', 'url'], ['social_youtube', 'YouTube URL', 'url'], ['social_linkedin', 'LinkedIn URL', 'url']],
     'AI & Tracking' => [['ai_api_key', 'Claude API key (from console.anthropic.com)', 'password', s('ai_api_key') ? 'Saved ✓ — leave blank to keep' : 'Required for AI Writer'], ['ai_model', 'AI model'], ['ai_words', 'Default article length (words)', 'number'],
       ['ai_language', 'Article language', 'text', 'e.g. English, Hindi, Hinglish'], ['ai_tone', 'Writing tone'], ['cta_eyebrow', 'Affiliate box small heading'],
-      ['seo_ga_id', 'Google Analytics 4 Measurement ID (G-XXXXXXX)', 'text', 'affiliate clicks are sent as event "affiliate_click"'], ['track_clicks', 'Count affiliate clicks in this dashboard', 'check'], ['ai_autofix', 'AI Writer: automatically run one SEO fix pass if a new draft misses any check (costs one extra AI request)', 'check']],
+      ['seo_ga_id', 'Google Analytics 4 Measurement ID (G-XXXXXXX)', 'text', 'affiliate clicks are sent as event "affiliate_click"'], ['track_clicks', 'Count affiliate clicks in this dashboard', 'check'], ['ai_total_budget', 'Total AI budget per month ($) — whole site stops at this amount (0 = no cap)', 'number'], ['ai_autofix', 'AI Writer: automatically run one SEO fix pass if a new draft misses any check (costs one extra AI request)', 'check']],
     'SEO' => [['seo_home_title', 'Homepage SEO title'], ['seo_home_desc', 'Homepage meta description', 'textarea'], ['seo_title_sep', 'Title separator'], ['seo_og_image', 'Default social share image', 'image'],
       ['seo_twitter', 'Twitter @handle'], ['seo_org_name', 'Organization name (schema)'], ['seo_org_logo', 'Organization logo (schema)', 'image'],
       ['seo_google_verify', 'Google Search Console verification code'], ['seo_bing_verify', 'Bing verification code'],
@@ -456,23 +457,34 @@ if ($a === 'dashboard') {
       <td class="num"><?= number_format($r['input_tokens']) ?></td><td class="num"><?= number_format($r['output_tokens']) ?></td><td class="num"><b><?= $m($r['cost']) ?></b></td></tr><?php endforeach; if (!$recent) echo '<tr><td colspan="8">No AI usage yet.</td></tr>'; ?></tbody></table></div>
 <?php } elseif ($a === 'users') {
   $edit = isset($_GET['id']) ? db()->query('SELECT * FROM users WHERE id=' . (int)$_GET['id'])->fetch() : null;
-  $u = $edit ?: ['id' => 0, 'username' => '', 'name' => '', 'email' => '', 'role' => 'editor']; ?>
+  $u = $edit ?: ['id' => 0, 'username' => '', 'name' => '', 'email' => '', 'role' => 'editor', 'ai_limit' => 10, 'ai_period' => 'month']; ?>
   <h1 class="wp-heading">Users</h1>
-  <div class="cols"><div><table class="wp-list-table"><thead><tr><th class="col-title">Username</th><th>Name</th><th>Email</th><th>Role</th><th class="num">Posts</th></tr></thead><tbody>
+  <div class="cols"><div><table class="wp-list-table"><thead><tr><th class="col-title">Username</th><th>Name</th><th>Email</th><th>Role</th><th class="num">AI budget</th><th class="num">Used</th><th class="num">Posts</th></tr></thead><tbody>
     <?php foreach (db()->query('SELECT u.*, (SELECT COUNT(*) FROM posts p WHERE p.author_id=u.id) n FROM users u ORDER BY u.id') as $r): ?><tr>
       <td class="col-title"><strong><a class="row-title" href="?a=users&id=<?= $r['id'] ?>"><?= e($r['username']) ?></a><?= $r['id'] == $uid ? ' <span class="post-state">— You</span>' : '' ?></strong>
         <div class="row-actions"><a href="?a=users&id=<?= $r['id'] ?>">Edit</a><?php if ($r['id'] != $uid): ?> | <form method="post" action="?a=user-del" onsubmit="return confirm('Delete this user? Their posts move to you.')"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $r['id'] ?>"><button class="link trash">Delete</button></form><?php endif; ?></div></td>
-      <td><?= e($r['name']) ?></td><td><?= e($r['email']) ?></td><td><span class="pill"><?= e(ucfirst($r['role'] ?: 'admin')) ?></span></td><td class="num"><?= $r['n'] ?></td></tr><?php endforeach; ?>
+      <td><?= e($r['name']) ?></td><td><?= e($r['email']) ?></td><td><span class="pill"><?= e(ucfirst($r['role'] ?: 'admin')) ?></span></td><?php [$bl, $bs, $br, $bp] = ai_budget((int)$r['id']); ?>
+      <td class="num"><?= $bl < 0 ? '<span class="muted">Unlimited</span>' : '$' . number_format($bl, 2) . '<br><small class="muted">' . ($bp === 'month' ? 'per month' : 'one-time') . '</small>' ?></td>
+      <td class="num"><b>$<?= number_format($bs, 2) ?></b><?php if ($bl > 0): $pc = min(100, round($bs / $bl * 100)); ?><span class="bar-sm"><i class="<?= $pc >= 90 ? 'red' : '' ?>" style="width:<?= $pc ?>%"></i></span><?php endif; ?></td><td class="num"><?= $r['n'] ?></td></tr><?php endforeach; ?>
   </tbody></table>
+  <?php $cap = (float)s('ai_total_budget'); $alloc = (float)db()->query("SELECT COALESCE(SUM(ai_limit),0) FROM users WHERE ai_limit > 0")->fetchColumn(); $unl = (int)db()->query('SELECT COUNT(*) FROM users WHERE ai_limit < 0')->fetchColumn(); ?>
+  <div class="alloc"><div><small>Total AI budget</small><b><?= $cap > 0 ? '$' . number_format($cap, 2) . '/mo' : 'Not set' ?></b></div><div><small>Allocated to users</small><b>$<?= number_format($alloc, 2) ?></b></div><div><small>Unallocated</small><b class="<?= $cap > 0 && $alloc > $cap ? 'bad-t' : '' ?>"><?= $cap > 0 ? '$' . number_format($cap - $alloc, 2) : '—' ?></b></div><div><small>Unlimited users</small><b><?= $unl ?></b></div></div>
+  <?php if ($cap <= 0): ?><p class="muted">Tip: set the total (e.g. $100) in <a href="?a=settings&tab=AI+%26+Tracking">Settings → AI &amp; Tracking</a> to track how much is left to allocate.</p><?php elseif ($alloc > $cap): ?><p class="bad-t">You have allocated more than the total budget.</p><?php endif; ?>
   <p class="muted"><b>Administrator</b>: everything. <b>Editor</b>: posts, pages, categories, AI Writer and own profile — no settings, users, subscribers or redirects.</p></div>
   <form method="post" action="?a=user-save" class="box"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $u['id'] ?>"><h3><?= $edit ? 'Edit user' : 'Add New User' ?></h3>
     <?= field('username', 'Username', 'text', $u['username']) ?><?= field('name', 'Display name', 'text', $u['name']) ?><?= field('email', 'Email', 'email', $u['email']) ?>
     <label>Role<select name="role"><option value="editor">Editor</option><option value="admin" <?= $u['role'] === 'admin' ? 'selected' : '' ?>>Administrator</option></select></label>
+    <?php $ul = $edit ? (float)$u['ai_limit'] : 10; ?>
+    <div class="g2"><?= field('ai_limit', 'AI budget ($)', 'number', $ul < 0 ? '' : (string)$ul, 'blank = unlimited, 0 = no AI') ?>
+      <label>Resets<select name="ai_period"><option value="month">Every month</option><option value="total" <?= ($u['ai_period'] ?? '') === 'total' ? 'selected' : '' ?>>Never (one-time)</option></select></label></div>
+    <?php if ($edit): [$bl, $bs] = ai_budget((int)$u['id']); ?><p class="muted">Used so far: <b>$<?= number_format($bs, 2) ?></b><?= $bl >= 0 ? ' of $' . number_format($bl, 2) : '' ?> · about $0.10–0.20 per AI article</p><?php endif; ?>
     <?= field('password', $edit ? 'New password (leave blank to keep)' : 'Password (min 10)', 'password') ?>
     <button class="button button-primary block" style="margin-top:16px"><?= $edit ? 'Update User' : 'Add New User' ?></button><?php if ($edit): ?><p><a href="?a=users">+ Add new instead</a></p><?php endif; ?></form></div>
-<?php } elseif ($a === 'ai') { $f = $_SESSION['ai_form'] ?? []; $hasKey = s('ai_api_key') !== ''; ?>
+<?php } elseif ($a === 'ai') { $f = $_SESSION['ai_form'] ?? []; [$bl, $bs, $br, $bp] = ai_budget($uid); $hasKey = s('ai_api_key') !== '' && $br >= ai_estimate('write'); ?>
   <div class="page-head"><div><h1>AI Writer</h1><p>Give a title and your affiliate link — a full, SEO-ready article is written and the affiliate link is added automatically.</p></div></div>
-  <?php if (!$hasKey): ?><div class="notice" style="border-left-color:#f59e0b">Add your Claude API key first: <?= $ROLE === 'admin' ? '<a href="?a=settings&tab=AI+%26+Tracking">Settings → AI &amp; Tracking</a>' : 'ask an administrator to add it in Settings → AI &amp; Tracking' ?>.</div><?php endif; ?>
+  <div class="budget"><span>Your AI budget<?= $bp === 'month' ? ' this month' : '' ?></span><?php if ($bl < 0): ?><b>Unlimited</b><small>used $<?= number_format($bs, 2) ?></small><?php else: $pc = $bl > 0 ? min(100, round($bs / $bl * 100)) : 100; ?><b>$<?= number_format($br, 2) ?> left</b><small>$<?= number_format($bs, 2) ?> of $<?= number_format($bl, 2) ?> used · ≈ <?= $br > 0 ? floor($br / max(0.01, ai_estimate('write'))) : 0 ?> articles</small><span class="bar-sm wide"><i class="<?= $pc >= 90 ? 'red' : '' ?>" style="width:<?= $pc ?>%"></i></span><?php endif; ?></div>
+  <?php if ($bl >= 0 && $br < ai_estimate('write')): ?><div class="notice" style="border-left-color:#e5484d">Not enough AI budget left for a new article (about $<?= number_format(ai_estimate('write'), 2) ?> needed). Ask an administrator to increase it.</div><?php endif; ?>
+  <?php if (s('ai_api_key') === ''): ?><div class="notice" style="border-left-color:#f59e0b">Add your Claude API key first: <?= $ROLE === 'admin' ? '<a href="?a=settings&tab=AI+%26+Tracking">Settings → AI &amp; Tracking</a>' : 'ask an administrator to add it in Settings → AI &amp; Tracking' ?>.</div><?php endif; ?>
   <div class="cols"><form method="post" action="?a=ai-gen" class="card" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Writing… this takes about a minute';"><?= csrf_field() ?>
     <?= field('keyword', 'Focus keyword *', 'text', $f['keyword'] ?? '', 'e.g. best prepaid sim for international calls') ?>
     <?= field('title', 'Title (optional)', 'text', $f['title'] ?? '', 'leave blank and AI writes an SEO title') ?>

@@ -33,7 +33,7 @@ function db(): PDO {
     CREATE INDEX IF NOT EXISTS ix_ai_usage ON ai_usage(created_at);
   ");
   // add columns to older databases
-  $add = ['users' => ['role' => "TEXT DEFAULT 'admin'", 'email' => "TEXT DEFAULT ''"],
+  $add = ['users' => ['role' => "TEXT DEFAULT 'admin'", 'email' => "TEXT DEFAULT ''", 'ai_limit' => 'REAL DEFAULT -1', 'ai_period' => "TEXT DEFAULT 'month'"],
           'posts' => ['aff_name' => "TEXT DEFAULT ''", 'aff_url' => "TEXT DEFAULT ''", 'aff_desc' => "TEXT DEFAULT ''", 'aff_btn' => "TEXT DEFAULT ''", 'numbered' => 'INTEGER DEFAULT 0', 'clicks' => 'INTEGER DEFAULT 0', 'ai_audit' => "TEXT DEFAULT ''", 'audit_at' => "TEXT DEFAULT ''", 'img_suggest' => "TEXT DEFAULT ''", 'prev_version' => "TEXT DEFAULT ''"]];
   foreach ($add as $t => $cols) {
     $have = array_column($pdo->query("PRAGMA table_info($t)")->fetchAll(), 'name');
