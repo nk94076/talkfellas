@@ -109,7 +109,7 @@ if ($a === 'cat-save' && $post) {
 if ($a === 'cat-del' && $post) { check_csrf(); db()->prepare('DELETE FROM categories WHERE id=?')->execute([(int)$_POST['id']]); go('a=cats', 'Category deleted.'); }
 if ($a === 'settings' && $post) {
   check_csrf(); $ins = db()->prepare('INSERT OR REPLACE INTO settings (k, v) VALUES (?,?)'); $d = defaults();
-  foreach ($_POST['s'] ?? [] as $k => $v) { if (!array_key_exists($k, $d) || ($k === 'ai_api_key' && trim($v) === '')) continue; $ins->execute([$k, is_array($v) ? end($v) : trim($v)]); }
+  foreach ($_POST['s'] ?? [] as $k => $v) { if (!array_key_exists($k, $d) || ($k === 'ai_api_key' && trim($v) === '')) continue; if ($k === 'ai_model' && !isset(ai_prices()[$v])) continue; $ins->execute([$k, is_array($v) ? end($v) : trim($v)]); }
   go('a=settings&tab=' . urlencode($_POST['tab'] ?? ''), 'Settings saved ✓');
 }
 if ($a === 'profile' && $post) {
@@ -371,7 +371,7 @@ if ($a === 'dashboard') {
     'Footer & Social' => [['footer_about', 'About text', 'textarea'], ['footer1_title', 'Column 1 title'], ['footer1_links', 'Column 1 links', 'lines', $L], ['footer2_title', 'Column 2 title'], ['footer2_links', 'Column 2 links', 'lines', '{categories} = auto list'],
       ['footer3_title', 'Column 3 title'], ['footer3_links', 'Column 3 links', 'lines', $L], ['footer4_title', 'Column 4 title'], ['footer4_links', 'Column 4 links', 'lines', $L], ['footer_copy', 'Copyright ({year} = current year)'],
       ['social_x', 'X / Twitter URL', 'url'], ['social_facebook', 'Facebook URL', 'url'], ['social_instagram', 'Instagram URL', 'url'], ['social_youtube', 'YouTube URL', 'url'], ['social_linkedin', 'LinkedIn URL', 'url']],
-    'AI & Tracking' => [['ai_api_key', 'Claude API key (from console.anthropic.com)', 'password', s('ai_api_key') ? 'Saved ✓ — leave blank to keep' : 'Required for AI Writer'], ['ai_model', 'AI model'], ['ai_words', 'Default article length (words)', 'number'],
+    'AI & Tracking' => [['ai_api_key', 'Claude API key (from console.anthropic.com)', 'password', s('ai_api_key') ? 'Saved ✓ — leave blank to keep' : 'Required for AI Writer'], ['ai_model', 'AI model', 'select', ai_model_choices()], ['ai_words', 'Default article length (words)', 'number'],
       ['ai_language', 'Article language', 'text', 'e.g. English, Hindi, Hinglish'], ['ai_tone', 'Writing tone'], ['cta_eyebrow', 'Affiliate box small heading'],
       ['seo_ga_id', 'Google Analytics 4 Measurement ID (G-XXXXXXX)', 'text', 'affiliate clicks are sent as event "affiliate_click"'], ['track_clicks', 'Count affiliate clicks in this dashboard', 'check'], ['ai_total_budget', 'Total AI budget per month ($) — whole site stops at this amount (0 = no cap)', 'number'], ['ai_autofix', 'AI Writer: automatically run one SEO fix pass if a new draft misses any check (costs one extra AI request)', 'check']],
     'SEO' => [['seo_home_title', 'Homepage SEO title'], ['seo_home_desc', 'Homepage meta description', 'textarea'], ['seo_title_sep', 'Title separator'], ['seo_og_image', 'Default social share image', 'image'],

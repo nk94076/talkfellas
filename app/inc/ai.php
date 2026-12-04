@@ -2,6 +2,13 @@
 /* ---------- Claude API (raw HTTP, same as the rest of this PHP app) ---------- */
 // USD per 1M tokens [input, output] — list prices; edit if Anthropic changes them
 function ai_prices(): array { return ['claude-opus-5-5' => [4, 20], 'claude-sonnet-5-5' => [2, 10], 'claude-haiku-5-5' => [0.10, 0.50], 'claude-fable-5-2' => [8, 40], 'claude-opus-5' => [5, 25], 'claude-sonnet-5' => [2, 10]]; }
+function ai_model_choices(): array {
+  $names = ['claude-opus-5-5' => 'Claude Opus 5.5 — best quality (recommended)', 'claude-sonnet-5-5' => 'Claude Sonnet 5.5 — good quality, half the cost', 'claude-haiku-5-5' => 'Claude Haiku 5.5 — cheapest, basic quality',
+    'claude-fable-5-2' => 'Claude Fable 5.2 — most powerful, most expensive', 'claude-opus-5' => 'Claude Opus 5 — previous Opus', 'claude-sonnet-5' => 'Claude Sonnet 5 — previous Sonnet'];
+  $out = [];
+  foreach (ai_prices() as $id => [$in, $o]) { $art = (1500 * $in + 6500 * $o) / 1e6; $out[$id] = ($names[$id] ?? $id) . sprintf(' · $%s / $%s per 1M tokens · ≈ $%s per article', rtrim(rtrim(number_format($in, 2), '0'), '.'), rtrim(rtrim(number_format($o, 2), '0'), '.'), number_format($art, $art < 0.01 ? 3 : 2)); }
+  return $out;
+}
 function ai_log(string $action, string $model, array $u, bool $ok): void {
   [$pi, $po] = ai_prices()[$model] ?? [4, 20];
   $in = (int)($u['input_tokens'] ?? 0); $out = (int)($u['output_tokens'] ?? 0);
