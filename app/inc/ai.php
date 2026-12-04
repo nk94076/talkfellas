@@ -13,7 +13,7 @@ function ai_log(string $action, string $model, array $u, bool $ok): void {
   [$pi, $po] = ai_prices()[$model] ?? [4, 20];
   $in = (int)($u['input_tokens'] ?? 0); $out = (int)($u['output_tokens'] ?? 0);
   $cw = (int)($u['cache_creation_input_tokens'] ?? 0); $cr = (int)($u['cache_read_input_tokens'] ?? 0);
-  $cost = ($in * $pi + $cw * $pi * 1.25 + $cr * $pi * 0.1 + $out * $po) / 1e6;
+  $cost = ($in * $pi + $cw * $pi * 1.25 + $cr * $pi * 0.1 + $out * $po) / 1e6 + (int)($u['server_tool_use']['web_search_requests'] ?? 0) * 0.01;
   db()->prepare('INSERT INTO ai_usage (user_id, action, model, input_tokens, output_tokens, cache_tokens, cost, ok, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
     ->execute([(int)($_SESSION['uid'] ?? 0), $action, $model, $in + $cw + $cr, $out, $cw + $cr, $cost, (int)$ok, now()]);
   $GLOBALS['AI_LAST_USAGE_ID'] = (int)db()->lastInsertId();
@@ -30,7 +30,7 @@ function ai_budget(int $uid): array { // [limit (-1 = unlimited), spent, remaini
 }
 function ai_estimate(string $action): float { // expected cost of one request, from recent history
   $st = db()->prepare("SELECT AVG(cost) FROM (SELECT cost FROM ai_usage WHERE action=? AND ok=1 ORDER BY id DESC LIMIT 20)"); $st->execute([$action]);
-  $avg = (float)$st->fetchColumn(); $def = ['write' => 0.15, 'fix' => 0.15, 'audit' => 0.06][$action] ?? 0.05;
+  $avg = (float)$st->fetchColumn(); $def = ['write' => 0.18, 'fix' => 0.15, 'audit' => 0.06, 'cluster' => 0.08, 'community' => 0.08, 'links' => 0.03, 'ctr' => 0.02][$action] ?? 0.05;
   return round(max($avg, $def * 0.5) * 1.1, 3);
 }
 function ai_total_left(): float { // site-wide monthly cap (0 = none)
@@ -38,7 +38,8 @@ function ai_total_left(): float { // site-wide monthly cap (0 = none)
   $sp = (float)db()->query("SELECT COALESCE(SUM(cost),0) FROM ai_usage WHERE strftime('%Y-%m', created_at) = strftime('%Y-%m','now','localtime')")->fetchColumn();
   return max(0, $cap - $sp);
 }
-function ai_call(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium', string $action = 'ai'): array {
+function ai_supports_web(string $model): bool { return (bool)preg_match('/^claude-(opus-5|sonnet-5|fable-5|opus-4-[678])/', $model); }
+function ai_call(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium', string $action = 'ai', bool $web = false): array {
   $uid = (int)($_SESSION['uid'] ?? 0);
   [$lim, $spent, $left, $per] = ai_budget($uid);
   $need = ai_estimate($action);
@@ -47,28 +48,34 @@ function ai_call(string $system, string $prompt, int $maxTokens = 16000, string 
   $key = s('ai_api_key'); if ($key === '') return [null, 'No API key set (Settings → AI & Tracking).'];
   if (!function_exists('curl_init')) return [null, 'PHP curl extension is missing on the server.'];
   $model = s('ai_model') ?: 'claude-opus-5-5';
-  $req = ['model' => $model, 'max_tokens' => $maxTokens, 'system' => $system,
-    'thinking' => ['type' => 'adaptive'], 'output_config' => ['effort' => $effort],
-    'messages' => [['role' => 'user', 'content' => $prompt]]];
+  $messages = [['role' => 'user', 'content' => $prompt]];
+  $req = ['model' => $model, 'max_tokens' => $maxTokens, 'system' => $system, 'thinking' => ['type' => 'adaptive'], 'output_config' => ['effort' => $effort]];
+  if ($web && ai_supports_web($model)) $req['tools'] = [['type' => 'web_search_20260209', 'name' => 'web_search', 'max_uses' => 6]];
   $headers = ['content-type: application/json', 'x-api-key: ' . $key, 'anthropic-version: 2023-06-01'];
-  // Server-side fallback if a safety classifier declines (supported on the current Opus / Sonnet / Fable models)
+  // Server-side fallback if a safety classifier declines (current Opus / Sonnet 5.5 / Fable models)
   if (preg_match('/^claude-(opus-5|sonnet-5-5|fable-5)/', $model)) { $req['fallbacks'] = 'default'; $headers[] = 'anthropic-beta: server-side-fallback-2026-07-01'; }
-  $ch = curl_init('https://api.anthropic.com/v1/messages');
-  curl_setopt_array($ch, [CURLOPT_POST => true, CURLOPT_POSTFIELDS => json_encode($req), CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 290, CURLOPT_CONNECTTIMEOUT => 15, CURLOPT_HTTPHEADER => $headers]);
-  $res = curl_exec($ch); $code = curl_getinfo($ch, CURLINFO_HTTP_CODE); $cerr = curl_error($ch); curl_close($ch);
-  if ($res === false) return [null, 'Could not reach the AI service: ' . $cerr];
-  $j = json_decode($res, true);
-  if ($code !== 200) return [null, $j['error']['message'] ?? ('HTTP ' . $code)];
-  $stop = $j['stop_reason'] ?? '';
-  ai_log($action, $j['model'] ?? $model, $j['usage'] ?? [], $stop !== 'refusal');
-  if ($stop === 'refusal') return [null, 'The AI declined this request' . (isset($j['stop_details']['explanation']) ? ': ' . $j['stop_details']['explanation'] : '.')];
-  $text = ''; foreach ($j['content'] ?? [] as $b) if (($b['type'] ?? '') === 'text') $text .= $b['text'];
-  if ($stop === 'max_tokens' && $text === '') return [null, 'The AI ran out of room — try a shorter article.'];
+  $text = '';
+  for ($turn = 0; $turn < 4; $turn++) { // server tools may pause a long turn; resend to let it continue
+    $req['messages'] = $messages;
+    $ch = curl_init('https://api.anthropic.com/v1/messages');
+    curl_setopt_array($ch, [CURLOPT_POST => true, CURLOPT_POSTFIELDS => json_encode($req), CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 290, CURLOPT_CONNECTTIMEOUT => 15, CURLOPT_HTTPHEADER => $headers]);
+    $res = curl_exec($ch); $code = curl_getinfo($ch, CURLINFO_HTTP_CODE); $cerr = curl_error($ch); curl_close($ch);
+    if ($res === false) return [null, 'Could not reach the AI service: ' . $cerr];
+    $j = json_decode($res, true);
+    if ($code !== 200) return [null, $j['error']['message'] ?? ('HTTP ' . $code)];
+    $stop = $j['stop_reason'] ?? '';
+    ai_log($action, $j['model'] ?? $model, $j['usage'] ?? [], $stop !== 'refusal');
+    if ($stop === 'refusal') return [null, 'The AI declined this request' . (isset($j['stop_details']['explanation']) ? ': ' . $j['stop_details']['explanation'] : '.')];
+    foreach ($j['content'] ?? [] as $blk) if (($blk['type'] ?? '') === 'text') $text .= $blk['text'];
+    if ($stop !== 'pause_turn') break;
+    $messages[] = ['role' => 'assistant', 'content' => $j['content']];
+  }
+  if (($stop ?? '') === 'max_tokens' && $text === '') return [null, 'The AI ran out of room — try a shorter article.'];
   return [$text, null];
 }
 /** Ask for JSON and decode it. */
-function ai_json(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium', string $action = 'ai'): array {
-  [$text, $err] = ai_call($system, $prompt, $maxTokens, $effort, $action);
+function ai_json(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium', string $action = 'ai', bool $web = false): array {
+  [$text, $err] = ai_call($system, $prompt, $maxTokens, $effort, $action, $web);
   if ($err) return [null, $err];
   $text = trim(preg_replace('/^```(?:json)?|```$/m', '', trim($text)));
   $a = strpos($text, '{'); $b = strrpos($text, '}');
@@ -115,6 +122,9 @@ function seo_check(array $p): array {
   $add(6, $internal >= 2, "Internal links ($internal)", 'Link to 2+ related articles on your site.', $internal ? 3 : 0);
   $add(4, $avgSent <= 22, 'Readability (avg ' . round($avgSent) . ' words/sentence)', 'Use shorter sentences — aim for under 20 words on average.');
   $add(4, (bool)$p['excerpt'], 'Excerpt written', 'Write a 1–2 sentence excerpt.');
+  preg_match_all('#</h2>\s*(<[a-z0-9]+)[^>]*>(.*?)</#is', $html, $af, PREG_SET_ORDER);
+  $answerFirst = $af ? count(array_filter($af, fn($m) => strtolower($m[1]) === '<p' && ($w = str_word_count(strip_tags($m[2]))) >= 20 && $w <= 90)) / count($af) : 0;
+  $add(4, $answerFirst >= 0.7, 'Answer-first sections for AI search (' . round($answerFirst * 100) . '%)', 'Start each H2 section with a 40–60 word direct answer so Google AI Overviews and ChatGPT can quote it.');
   $got = array_sum(array_column($c, 0)); $max = array_sum(array_column($c, 1));
   return ['score' => (int)round($got / max(1, $max) * 100), 'checks' => $c, 'words' => $words];
 }
@@ -139,9 +149,10 @@ function seo_rules(int $words): string {
     "6. Readability: average sentence length under 18 words; paragraphs of 1–3 sentences.\n" .
     "7. Add 2–4 internal links to the related articles listed below using <a href=\"/slug\">natural anchor text</a> — only these URLs, never invent one.\n" .
     "8. excerpt: 1–2 sentences, 120–200 characters.\n" .
-    "9. Helpful content: answer the search intent early, include specifics, steps, pros/cons, a comparison or quick-facts table, an FAQ (4–6 <h3> questions people really ask), and a clear conclusion. Show expertise and honesty; no fake stats, prices or quotes.\n";
+    "9. Answer-first for AI search (Google AI Overviews, ChatGPT, Perplexity): the first paragraph under every <h2> is a 40–60 word direct, self-contained answer to that heading, then details follow. Use clear facts, lists and tables that are easy to quote.\n" .
+    "10. Helpful content: answer the search intent early, include specifics, steps, pros/cons, a comparison or quick-facts table, an FAQ (4–6 <h3> questions people really ask), and a clear conclusion. Show expertise and honesty; no fake stats, prices or quotes.\n";
 }
-function ai_fix_post(array $p, array $audit = []): array {
+function ai_fix_post(array $p, array $audit = [], string $extra = ''): array {
   $chk = seo_check($p); $kw = $p['focus_kw'] ?: ($audit['suggested_keyword'] ?? '');
   $fails = array_map(fn($c) => "- {$c[3]}: {$c[4]}", text_fails($chk));
   $issues = array_map(fn($i) => '- [' . ($i['severity'] ?? '') . '] ' . ($i['issue'] ?? '') . ' → ' . ($i['fix'] ?? ''), $audit['issues'] ?? []);
@@ -152,6 +163,7 @@ function ai_fix_post(array $p, array $audit = []): array {
     "\n\nFailed automatic checks:\n" . ($fails ? implode("\n", $fails) : 'none') .
     "\n\nIssues from the SEO review:\n" . ($issues ? implode("\n", $issues) : 'none') .
     ($missing ? "\n\nMissing topics to add:\n- " . implode("\n- ", $missing) : '') .
+    ($extra !== '' ? "\n\nSPECIAL GOAL FOR THIS UPDATE:\n$extra" : '') .
     "\n\n" . seo_rules($words) . "\nRelated articles for internal links:\n" . internal_link_list((int)$p['id']) .
     "\n\nSTRICT RULES:\n- Keep every <img ...> tag exactly as it is, in the same section.\n- Keep every {{aff}}…{{/aff}} and {{cta}} marker exactly as written (you may move them to a better sentence).\n- HTML only: <p>, <h2>, <h3>, <ul>/<ol>/<li>, <strong>, <em>, <a>, <table>/<thead>/<tbody>/<tr>/<th>/<td>, <blockquote>, <img>. No <h1>, no inline styles, no scripts.\n- Don't number headings yourself.\n\nCurrent article HTML:\n" . $p['intro'] . $p['content'] .
     "\n\nReturn ONLY valid JSON: {\"content_html\": \"the full improved article\", \"meta_title\": \"...\", \"meta_description\": \"...\", \"excerpt\": \"...\", \"focus_keyword\": \"...\", \"changes\": [\"short list of what you changed\"]}";

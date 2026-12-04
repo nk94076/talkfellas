@@ -131,3 +131,8 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;margin:0;accent-color:v
 .alloc{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:16px 0 8px}.alloc>div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;box-shadow:var(--sh)}.alloc small{display:block;color:var(--mut)}.alloc b{font-size:18px;color:var(--ink)}
 @media(max-width:700px){.alloc{grid-template-columns:1fr 1fr}}
 .budget{display:grid;grid-template-columns:auto 1fr;gap:2px 14px;align-items:baseline;background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 18px;margin-bottom:18px;box-shadow:var(--sh);max-width:640px}.budget>span:first-child{grid-row:span 2;color:var(--mut)}.budget b{font-size:20px;color:var(--ink)}.budget small{color:var(--mut)}.budget .bar-sm{grid-column:1/-1}
+.howto-box{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 20px;margin-top:18px;max-width:820px;line-height:1.7}.howto-box code{background:var(--bg);padding:2px 6px;border-radius:6px}
+.aff-defaults{margin:0 0 12px}.aff-defaults summary{cursor:pointer;color:var(--p);font-weight:600}.aff-defaults .g2{margin:8px 0}
+.sugg{align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)}.sugg input{margin-top:3px}.sugg code{background:var(--bg);padding:1px 6px;border-radius:6px;font-size:12px}
+.thread{border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}.thread textarea{margin:8px 0}
+.card+.card,.card+.dash,.dash+.card{margin-top:22px}

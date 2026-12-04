@@ -220,9 +220,25 @@ if ($path === 'feed.xml') {
   foreach (posts('1', [], 20) as $p) echo '<item><title>' . e($p['title']) . '</title><link>' . e(SITE_URL . post_url($p)) . '</link><guid>' . e(SITE_URL . post_url($p)) . '</guid><pubDate>' . date(DATE_RSS, strtotime($p['published_at'])) . '</pubDate><description>' . e($p['excerpt']) . '</description></item>';
   echo '</channel></rss>'; exit;
 }
+if ($path === 'llms.txt') { // map of the site for AI assistants (llmstxt.org)
+  header('Content-Type: text/plain; charset=utf-8');
+  echo '# ' . s('site_name') . "\n\n> " . s('seo_home_desc') . "\n\n";
+  foreach (categories() as $c) if ($c['n']) { echo "## {$c['name']}\n\n"; foreach (posts('p.category_id=?', [$c['id']], 30) as $p) echo '- [' . $p['title'] . '](' . SITE_URL . post_url($p) . ')' . ($p['excerpt'] ? ': ' . $p['excerpt'] : '') . "\n"; echo "\n"; }
+  $pg = db()->query("SELECT title, slug FROM posts WHERE type='page' AND status='published'")->fetchAll();
+  if ($pg) { echo "## About\n\n"; foreach ($pg as $p) echo "- [{$p['title']}](" . SITE_URL . "/{$p['slug']})\n"; }
+  exit;
+}
+if (preg_match('/^[a-f0-9]{32}\.txt$/', $path) && $path === s('indexnow_key') . '.txt') { header('Content-Type: text/plain'); echo s('indexnow_key'); exit; }
+if (preg_match('#^author/(\d+)$#', $path, $m)) {
+  $st = db()->prepare('SELECT * FROM users WHERE id=?'); $st->execute([(int)$m[1]]); $au = $st->fetch() ?: not_found();
+  $name = $au['name'] ?: $au['username'];
+  $sameAs = array_values(array_filter([s('social_x'), s('social_linkedin')]));
+  listing('Author', $name, 'p.author_id=?', [$au['id']], '/author/' . $au['id'], ['title' => $name . ' — Author', 'desc' => $au['bio'] ?: "Articles by $name on " . s('site_name'), 'image' => $au['avatar'], 'type' => 'profile',
+    'schema' => [['@context' => 'https://schema.org', '@type' => 'ProfilePage', 'mainEntity' => array_filter(['@type' => 'Person', 'name' => $name, 'description' => $au['bio'] ?: null, 'image' => $au['avatar'] ? abs_url($au['avatar']) : null, 'url' => SITE_URL . '/author/' . $au['id'], 'worksFor' => ['@type' => 'Organization', 'name' => s('site_name')]])]]], $au['bio']);
+}
 if ($path === 'robots.txt') {
   header('Content-Type: text/plain');
-  echo s('seo_noindex_site') === '1' ? "User-agent: *\nDisallow: /\n" : "User-agent: *\nDisallow: /admin/\nDisallow: /search\n" . s('robots_extra') . "\nSitemap: " . SITE_URL . "/sitemap.xml\n"; exit;
+  echo s('seo_noindex_site') === '1' ? "User-agent: *\nDisallow: /\n" : "User-agent: *\nDisallow: /admin/\nDisallow: /search\n" . s('robots_extra') . "\nSitemap: " . SITE_URL . "/sitemap.xml\n# AI map: " . SITE_URL . "/llms.txt\n"; exit;
 }
 
 /* ========== POST / PAGE ========== */
@@ -250,12 +266,20 @@ if (preg_match('#^[a-z0-9-]+$#', $path)) {
   $seo['type'] = 'article'; $seo['post_id'] = $p['id']; $seo['published'] = date('c', strtotime($p['published_at'])); $seo['modified'] = date('c', strtotime($p['updated_at']));
   $seo['schema'][] = ['@context' => 'https://schema.org', '@type' => 'BlogPosting', 'headline' => $p['title'], 'description' => $seo['desc'], 'mainEntityOfPage' => $url,
     'image' => $p['image'] ? [abs_url($p['image'])] : null, 'datePublished' => $seo['published'], 'dateModified' => $seo['modified'],
-    'author' => ['@type' => 'Person', 'name' => $p['author_name'] ?: 'Editorial Team'], 'publisher' => ['@type' => 'Organization', 'name' => s('site_name'), 'logo' => abs_url(s('seo_org_logo') ?: s('logo_image')) ?: null],
+    'author' => ['@type' => 'Person', 'name' => $p['author_name'] ?: 'Editorial Team', 'url' => SITE_URL . '/author/' . (int)$p['author_id']], 'publisher' => ['@type' => 'Organization', 'name' => s('site_name'), 'logo' => abs_url(s('seo_org_logo') ?: s('logo_image')) ?: null],
     'keywords' => $p['tags'] ?: null];
   $crumbs = [['@type' => 'ListItem', 'position' => 1, 'name' => 'Home', 'item' => SITE_URL . '/']];
   if ($p['cat_slug']) $crumbs[] = ['@type' => 'ListItem', 'position' => 2, 'name' => $p['cat_name'], 'item' => SITE_URL . '/category/' . $p['cat_slug']];
   $crumbs[] = ['@type' => 'ListItem', 'position' => count($crumbs) + 1, 'name' => $p['title']];
   $seo['schema'][] = ['@context' => 'https://schema.org', '@type' => 'BreadcrumbList', 'itemListElement' => $crumbs];
+  // FAQ schema from an "FAQ" / "Frequently asked" H2 followed by H3 questions
+  if (preg_match('#<h2[^>]*>[^<]*(faq|frequently asked)[^<]*</h2>(.*?)(?=<h2|$)#is', $content, $fm)) {
+    preg_match_all('#<h3[^>]*>(.*?)</h3>(.*?)(?=<h3|$)#is', $fm[2], $qa, PREG_SET_ORDER);
+    $faq = array_values(array_filter(array_map(fn($x) => ['@type' => 'Question', 'name' => trim(strip_tags($x[1])), 'acceptedAnswer' => ['@type' => 'Answer', 'text' => trim(preg_replace('/\s+/', ' ', strip_tags($x[2])))]], $qa), fn($q) => $q['name'] !== '' && $q['acceptedAnswer']['text'] !== ''));
+    if ($faq) $seo['schema'][] = ['@context' => 'https://schema.org', '@type' => 'FAQPage', 'mainEntity' => $faq];
+  }
+  foreach ($products as $x) if (is_numeric($x['score'])) $seo['schema'][] = ['@context' => 'https://schema.org', '@type' => 'Review', 'itemReviewed' => array_filter(['@type' => 'Product', 'name' => $x['name'], 'image' => $x['image'] ? abs_url($x['image']) : null]),
+    'reviewRating' => ['@type' => 'Rating', 'ratingValue' => (float)$x['score'], 'bestRating' => (float)$x['score'] > 5 ? 10 : 5, 'worstRating' => 0], 'author' => ['@type' => 'Person', 'name' => $p['author_name'] ?: s('site_name')], 'publisher' => ['@type' => 'Organization', 'name' => s('site_name')]];
   if ($products) $seo['schema'][] = ['@context' => 'https://schema.org', '@type' => 'ItemList', 'itemListElement' => array_map(fn($x) => ['@type' => 'ListItem', 'position' => (int)$x['rank'], 'name' => $x['name']], $products)];
   head($seo); $rel = 'nofollow sponsored noopener'; ?>
   <div class="container single-wrap">
@@ -291,7 +315,7 @@ if (preg_match('#^[a-z0-9-]+$#', $path)) {
         <a href="https://wa.me/?text=<?= urlencode($p['title'] . ' ' . $url) ?>" target="_blank" rel="noopener" aria-label="Share on WhatsApp"><?= tf_icon('send', 16) ?></a>
       </div>
       <?php $au = db()->prepare('SELECT * FROM users WHERE id=?'); $au->execute([$p['author_id']]); if ($a = $au->fetch()): ?>
-        <div class="author-box"><?= avatar($a['avatar'], 64) ?><div><b><?= e($a['name'] ?: 'Editorial Team') ?></b><p><?= e($a['bio'] ?: 'Writer at ' . s('site_name') . '.') ?></p></div></div>
+        <div class="author-box"><?= avatar($a['avatar'], 64) ?><div><b><a href="/author/<?= (int)$a['id'] ?>" rel="author"><?= e($a['name'] ?: 'Editorial Team') ?></a></b><p><?= e($a['bio'] ?: 'Writer at ' . s('site_name') . '.') ?></p></div></div>
       <?php endif; ?>
     </article>
     <aside class="sidebar"><?php popular_box(); ?>
