@@ -31,7 +31,7 @@ function db(): PDO {
   ");
   // add columns to older databases
   $add = ['users' => ['role' => "TEXT DEFAULT 'admin'", 'email' => "TEXT DEFAULT ''"],
-          'posts' => ['aff_name' => "TEXT DEFAULT ''", 'aff_url' => "TEXT DEFAULT ''", 'aff_desc' => "TEXT DEFAULT ''", 'aff_btn' => "TEXT DEFAULT ''", 'numbered' => 'INTEGER DEFAULT 0', 'clicks' => 'INTEGER DEFAULT 0']];
+          'posts' => ['aff_name' => "TEXT DEFAULT ''", 'aff_url' => "TEXT DEFAULT ''", 'aff_desc' => "TEXT DEFAULT ''", 'aff_btn' => "TEXT DEFAULT ''", 'numbered' => 'INTEGER DEFAULT 0', 'clicks' => 'INTEGER DEFAULT 0', 'ai_audit' => "TEXT DEFAULT ''", 'audit_at' => "TEXT DEFAULT ''", 'img_suggest' => "TEXT DEFAULT ''"]];
   foreach ($add as $t => $cols) {
     $have = array_column($pdo->query("PRAGMA table_info($t)")->fetchAll(), 'name');
     foreach ($cols as $c => $def) if (!in_array($c, $have, true)) $pdo->exec("ALTER TABLE $t ADD COLUMN $c $def");

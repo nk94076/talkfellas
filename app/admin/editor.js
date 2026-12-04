@@ -64,3 +64,29 @@ document.addEventListener('input', e => { if (e.target.closest('#editor')) seo()
 // ---------- Save ----------
 const form = $('#editor');
 if (form) form.addEventListener('submit', () => { renum(); editors.forEach(([n, get]) => { const h = form.querySelector(`input[name=${n}]`); if (h) h.value = get(); }); });
+
+// ---------- AI image suggestions: upload and place under the suggested heading ----------
+function pickFeatured(alt) {
+  upload(url => { const i = document.querySelector('[name=image]'), a = document.querySelector('[name=image_alt]'); i.value = url; i.closest('.imgf').querySelector('.prev').src = url; if (a && !a.value) a.value = alt; seo(); });
+}
+function placeImage(btn) {
+  const want = (btn.dataset.h || '').trim().toLowerCase(), alt = btn.dataset.alt || '';
+  upload(url => {
+    const safeAlt = alt.replace(/"/g, '&quot;'), tag = `<p><img src="${url}" alt="${safeAlt}"></p>`;
+    const contentEd = editors.find(([n]) => n === 'content');
+    if (window.Quill && contentEd) {
+      const root = document.querySelector('.rte[data-name=content] .ql-editor') || document.querySelectorAll('.ql-editor')[1];
+      const q = Quill.find(root.parentNode);
+      const h = [...root.querySelectorAll('h2,h3')].find(x => x.textContent.trim().toLowerCase() === want) || [...root.querySelectorAll('h2,h3')].find(x => want && x.textContent.trim().toLowerCase().includes(want.slice(0, 20)));
+      let idx = q.getLength();
+      if (h) { const blot = Quill.find(h); idx = q.getIndex(blot) + blot.length(); }
+      q.insertEmbed(idx, 'image', url, 'user'); q.insertText(idx + 1, '\n', 'user');
+      setTimeout(() => { const im = root.querySelector(`img[src="${url}"]`); if (im) im.setAttribute('alt', alt); }, 50);
+    } else {
+      const t = [...document.querySelectorAll('#editor textarea.mono')].pop();
+      const re = new RegExp('(<h[23][^>]*>\\s*' + want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*</h[23]>)', 'i');
+      t.value = re.test(t.value) ? t.value.replace(re, '$1' + tag) : t.value + tag;
+    }
+    btn.textContent = '✓ Inserted'; btn.disabled = true; seo();
+  });
+}

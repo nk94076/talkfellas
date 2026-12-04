@@ -47,7 +47,7 @@ function defaults(): array {
     'seo_google_verify' => '', 'seo_bing_verify' => '', 'seo_ga_id' => '', 'head_code' => '', 'footer_code' => '',
     'seo_org_name' => 'Talk Fellas', 'seo_org_logo' => '',
     'robots_extra' => '',
-    'ai_api_key' => '', 'ai_model' => 'claude-sonnet-5-5', 'ai_words' => '1500', 'ai_language' => 'English', 'ai_tone' => 'friendly, helpful and trustworthy',
+    'ai_api_key' => '', 'ai_model' => 'claude-opus-5-5', 'ai_words' => '1500', 'ai_language' => 'English', 'ai_tone' => 'friendly, helpful and trustworthy',
     'cta_eyebrow' => 'READY TO EXPLORE?', 'track_clicks' => '1',
   ];
 }

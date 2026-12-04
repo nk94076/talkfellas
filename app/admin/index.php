@@ -1,5 +1,6 @@
 <?php
 require dirname(__DIR__) . '/inc/helpers.php';
+require dirname(__DIR__) . '/inc/ai.php';
 start_session();
 header('X-Frame-Options: DENY'); header('Cache-Control: no-store'); header('X-Robots-Tag: noindex');
 $a = $_GET['a'] ?? 'dashboard';
@@ -163,18 +164,35 @@ if ($a === 'ai-gen' && $post) {
   $in = ['title' => trim($_POST['title'] ?? ''), 'aff_url' => trim($_POST['aff_url'] ?? ''), 'aff_name' => trim($_POST['aff_name'] ?? ''), 'notes' => trim($_POST['notes'] ?? ''),
     'keyword' => trim($_POST['keyword'] ?? ''), 'words' => max(500, min(4000, (int)($_POST['words'] ?? s('ai_words')))), 'category_id' => (int)($_POST['category_id'] ?? 0)];
   $_SESSION['ai_form'] = $in;
-  if ($in['title'] === '') go('a=ai', 'Title is required.');
+  if ($in['title'] === '' && $in['keyword'] === '') go('a=ai', 'Enter a focus keyword (or a title).');
   if ($in['aff_url'] !== '' && !preg_match('#^https?://#i', $in['aff_url'])) go('a=ai', 'Affiliate link must start with http:// or https://');
   [$out, $err] = ai_write($in);
   if ($err) go('a=ai', '<b>AI error:</b> ' . e($err));
-  $slug = slugify(slugify((string)($out['slug'] ?? '')) !== '' && !empty($out['slug']) ? $out['slug'] : $in['title']); $chk = db()->prepare('SELECT COUNT(*) FROM posts WHERE slug=?'); $chk->execute([$slug]); if ($chk->fetchColumn()) $slug .= '-' . bin2hex(random_bytes(2));
-  $f = ['type' => 'post', 'title' => $in['title'], 'slug' => $slug, 'excerpt' => mb_substr(trim($out['excerpt'] ?? ''), 0, 300), 'intro' => '', 'content' => $out['content_html'] ?? '',
+  $slug = slugify(!empty($out['slug']) ? $out['slug'] : ($in['title'] ?: ($out['title'] ?? $in['keyword']))); $chk = db()->prepare('SELECT COUNT(*) FROM posts WHERE slug=?'); $chk->execute([$slug]); if ($chk->fetchColumn()) $slug .= '-' . bin2hex(random_bytes(2));
+  $title = $in['title'] !== '' ? $in['title'] : (trim($out['title'] ?? '') ?: ucfirst($in['keyword']));
+  $f = ['type' => 'post', 'title' => $title, 'slug' => $slug, 'excerpt' => mb_substr(trim($out['excerpt'] ?? ''), 0, 300), 'intro' => '', 'content' => $out['content_html'] ?? '',
     'category_id' => $in['category_id'] ?: null, 'author_id' => $uid, 'status' => 'draft', 'tags' => implode(', ', array_slice((array)($out['tags'] ?? []), 0, 8)),
     'meta_title' => mb_substr(trim($out['meta_title'] ?? ''), 0, 70), 'meta_desc' => mb_substr(trim($out['meta_description'] ?? ''), 0, 170), 'focus_kw' => $in['keyword'] ?: trim($out['focus_keyword'] ?? ''),
-    'aff_name' => $in['aff_name'], 'aff_url' => $in['aff_url'], 'aff_desc' => mb_substr(trim($out['cta_description'] ?? ''), 0, 220), 'aff_btn' => '', 'numbered' => 1, 'published_at' => now(), 'updated_at' => now()];
+    'aff_name' => $in['aff_name'], 'aff_url' => $in['aff_url'], 'aff_desc' => mb_substr(trim($out['cta_description'] ?? ''), 0, 220), 'aff_btn' => '', 'numbered' => 1, 'img_suggest' => json_encode(['featured' => $out['featured_image'] ?? null, 'images' => array_slice((array)($out['images'] ?? []), 0, 6)], JSON_UNESCAPED_UNICODE), 'published_at' => now(), 'updated_at' => now()];
   db()->prepare('INSERT INTO posts (' . implode(',', array_keys($f)) . ') VALUES (:' . implode(',:', array_keys($f)) . ')')->execute($f);
   unset($_SESSION['ai_form']);
-  go('a=edit&id=' . db()->lastInsertId(), 'AI draft ready ✓ — review it, add a featured image, then set Status → Published.');
+  go('a=edit&id=' . db()->lastInsertId(), 'AI draft ready ✓ — see “AI image suggestions” on the right to add images, review the text, then set Status → Published.');
+}
+
+if ($a === 'audit-run' && $post) {
+  check_csrf(); @set_time_limit(300); $id = (int)$_POST['id'];
+  $st = db()->prepare('SELECT * FROM posts WHERE id=?'); $st->execute([$id]); $p = $st->fetch() ?: go('a=audit', 'Post not found.');
+  [$out, $err] = ai_audit_post($p);
+  if ($err) go("a=audit&id=$id", '<b>AI error:</b> ' . e($err));
+  db()->prepare('UPDATE posts SET ai_audit=?, audit_at=? WHERE id=?')->execute([json_encode($out, JSON_UNESCAPED_UNICODE), now(), $id]);
+  go("a=audit&id=$id", 'AI audit complete ✓');
+}
+if ($a === 'audit-apply' && $post) {
+  check_csrf(); $id = (int)$_POST['id']; $what = $_POST['what'] ?? '';
+  $st = db()->prepare('SELECT ai_audit FROM posts WHERE id=?'); $st->execute([$id]); $au = json_decode((string)$st->fetchColumn(), true) ?: [];
+  $map = ['title' => ['meta_title', 'suggested_title'], 'meta' => ['meta_desc', 'suggested_meta_description'], 'keyword' => ['focus_kw', 'suggested_keyword']];
+  if (isset($map[$what]) && !empty($au[$map[$what][1]])) db()->prepare("UPDATE posts SET {$map[$what][0]}=?, updated_at=? WHERE id=?")->execute([$au[$map[$what][1]], now(), $id]);
+  go("a=audit&id=$id", 'Applied ✓');
 }
 
 /* ================= Views ================= */
@@ -221,7 +239,7 @@ if ($a === 'dashboard') {
   <table class="wp-list-table"><thead><tr><th class="col-title">Title</th><th>Author</th><?php if ($type === 'post'): ?><th>Category</th><th>Tags</th><th class="num">Views</th><th class="num">Clicks</th><?php endif; ?><th>Date</th></tr></thead><tbody>
   <?php foreach ($rows as $r): $sched = $r['status'] === 'published' && $r['published_at'] > now(); ?><tr>
     <td class="col-title"><strong><a class="row-title" href="?a=edit&id=<?= $r['id'] ?>"><?= e($r['title']) ?></a><?= $r['status'] === 'draft' ? ' <span class="post-state">— Draft</span>' : ($sched ? ' <span class="post-state">— Scheduled</span>' : '') ?><?= $r['in_hero'] ? ' <span class="post-state">— Hero</span>' : '' ?><?= $r['is_pick'] ? ' <span class="post-state">— Pick</span>' : '' ?></strong>
-      <div class="row-actions"><a href="?a=edit&id=<?= $r['id'] ?>">Edit</a> | <a href="/<?= e($r['slug']) ?>" target="_blank"><?= $r['status'] === 'draft' ? 'Preview' : 'View' ?></a> | <form method="post" action="?a=delete" onsubmit="return confirm('Move to trash? This cannot be undone.')"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $r['id'] ?>"><input type="hidden" name="back" value="<?= $a ?>"><button class="link trash">Trash</button></form></div></td>
+      <div class="row-actions"><a href="?a=edit&id=<?= $r['id'] ?>">Edit</a> | <a href="?a=audit&id=<?= $r['id'] ?>">SEO</a> | <a href="/<?= e($r['slug']) ?>" target="_blank"><?= $r['status'] === 'draft' ? 'Preview' : 'View' ?></a> | <form method="post" action="?a=delete" onsubmit="return confirm('Move to trash? This cannot be undone.')"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $r['id'] ?>"><input type="hidden" name="back" value="<?= $a ?>"><button class="link trash">Trash</button></form></div></td>
     <td><?= e($r['author'] ?: '—') ?></td><?php if ($type === 'post'): ?><td><?= $r['cat'] ? e($r['cat']) : '—' ?></td><td><?= $r['tags'] ? e($r['tags']) : '—' ?></td><td class="num"><?= (int)$r['views'] ?></td><td class="num"><?= (int)$r['clicks'] ?></td><?php endif; ?>
     <td class="date"><?= $r['status'] === 'draft' ? 'Last Modified' : ($sched ? 'Scheduled' : 'Published') ?><br><?= e(nice_date($r['status'] === 'draft' ? $r['updated_at'] : $r['published_at'], 'Y/m/d \a\t g:i a')) ?></td>
   </tr><?php endforeach; if (!$rows) echo '<tr><td colspan="6">No ' . ($type === 'page' ? 'pages' : 'posts') . ' found.</td></tr>'; ?></tbody></table>
@@ -270,6 +288,12 @@ if ($a === 'dashboard') {
       <label class="check"><input type="checkbox" name="is_pick" value="1" <?= $p['is_pick'] ? 'checked' : '' ?>> Editor's Pick</label><?php endif; ?>
       <div class="major-publishing"><?php if ($id): ?><span class="muted">Last saved <?= e(nice_date($p['updated_at'] ?? now(), 'M j, g:i a')) ?></span><?php endif; ?><button class="button button-primary button-large"><?= $p['status'] === 'published' ? 'Update' : 'Save' ?></button></div></div>
     <?php if ($isPost): ?><div class="box"><h3>Category</h3><select name="category_id"><option value="">— None —</option><?php foreach (categories() as $c): ?><option value="<?= $c['id'] ?>" <?= $c['id'] == $p['category_id'] ? 'selected' : '' ?>><?= e($c['name']) ?></option><?php endforeach; ?></select><small><a href="?a=cats">Manage categories</a></small></div><?php endif; ?>
+    <?php $sug = json_decode((string)($p['img_suggest'] ?? ''), true); if ($sug && ($sug['featured'] || $sug['images'])): ?>
+    <div class="box ai-imgs"><h3>✨ AI image suggestions</h3>
+      <?php if (!empty($sug['featured'])): ?><div class="sug"><small>Featured image</small><p><?= e($sug['featured']['idea'] ?? '') ?></p><button type="button" class="button" onclick="pickFeatured(<?= e(json_encode($sug['featured']['alt'] ?? '')) ?>)">Upload</button></div><?php endif; ?>
+      <?php foreach ($sug['images'] ?? [] as $im): ?><div class="sug"><small>Under: <?= e($im['after_heading'] ?? '') ?></small><p><?= e($im['idea'] ?? '') ?></p><button type="button" class="button" data-h="<?= e($im['after_heading'] ?? '') ?>" data-alt="<?= e($im['alt'] ?? '') ?>" onclick="placeImage(this)">Upload & insert</button></div><?php endforeach; ?>
+    </div><?php endif; ?>
+    <?php if ($id && $isPost): $sc = seo_check($p); ?><div class="box"><h3>SEO score <span class="score sm <?= score_class($sc['score']) ?>"><?= $sc['score'] ?></span></h3><a class="button block" href="?a=audit&id=<?= $id ?>">Open SEO Audit →</a></div><?php endif; ?>
     <div class="box"><h3>Featured Image</h3><?= field('image', '', 'image', $p['image']) ?><?= field('image_alt', 'Alt text (SEO)', 'text', $p['image_alt']) ?></div>
   </div></div></form>
   <template id="ptpl"><div class="prod" draggable="true">
@@ -282,7 +306,7 @@ if ($a === 'dashboard') {
   </div></template>
   <script>window.PRODUCTS=<?= json_encode($prods, JSON_HEX_TAG | JSON_HEX_AMP) ?>;window.SITE=<?= json_encode(s('site_name')) ?>;window.SEP=<?= json_encode(s('seo_title_sep')) ?>;</script>
   <link href="https://cdnjs.cloudflare.com/ajax/libs/quill/1.3.7/quill.snow.min.css" rel="stylesheet"><script src="https://cdnjs.cloudflare.com/ajax/libs/quill/1.3.7/quill.min.js"></script>
-  <script src="/admin/editor.js?v=3"></script>
+  <script src="/admin/editor.js?v=4"></script>
 <?php } elseif ($a === 'cats') {
   $edit = null; if (isset($_GET['id'])) foreach (categories() as $c) if ($c['id'] == $_GET['id']) $edit = $c;
   $c = $edit ?? ['id' => 0, 'name' => '', 'slug' => '', 'description' => '', 'icon' => 'grid', 'image' => '', 'show_home' => 1, 'sort' => count(categories()), 'meta_title' => '', 'meta_desc' => '']; ?>
@@ -337,7 +361,39 @@ if ($a === 'dashboard') {
       echo field("s[$k]", e($label), $type, $k === 'ai_api_key' ? '' : s($k), $help); endforeach; ?>
     <button class="button button-primary" style="margin-top:16px">Save <?= e($tab) ?></button>
   </form>
-  <script>window.PRODUCTS=null;</script><script src="/admin/editor.js?v=3"></script>
+  <script>window.PRODUCTS=null;</script><script src="/admin/editor.js?v=4"></script>
+<?php } elseif ($a === 'audit' && isset($_GET['id'])) {
+  $st = db()->prepare('SELECT * FROM posts WHERE id=?'); $st->execute([(int)$_GET['id']]); $p = $st->fetch() ?: go('a=audit', 'Not found.');
+  $chk = seo_check($p); $au = json_decode((string)$p['ai_audit'], true); ?>
+  <div class="page-head"><div><h1>SEO Audit</h1><p><a href="?a=edit&id=<?= $p['id'] ?>"><?= e($p['title']) ?></a> · <a href="/<?= e($p['slug']) ?>" target="_blank">View ↗</a></p></div><a class="button" href="?a=audit">← All posts</a></div>
+  <div class="dash two">
+    <div class="card"><div class="card-h"><?= tf_icon('shield', 22) ?><div><h2>On-page score</h2><small>Instant rule-based check — free</small></div><span class="score <?= score_class($chk['score']) ?>"><?= $chk['score'] ?></span></div>
+      <ul class="checks-list"><?php foreach ($chk['checks'] as [$pt, $mx, $ok, $label, $fix]): ?><li class="<?= $ok ? 'ok' : 'bad' ?>"><b><?= $ok ? '✓' : '✗' ?> <?= e($label) ?></b><?php if (!$ok): ?><span><?= e($fix) ?></span><?php endif; ?></li><?php endforeach; ?></ul></div>
+    <div class="card"><div class="card-h"><?= tf_icon('bulb', 22) ?><div><h2>AI SEO Review</h2><small><?= $p['audit_at'] ? 'Last run ' . e(nice_date($p['audit_at'], 'M j, g:i a')) : 'Reads the article and explains why it may not rank' ?></small></div><?php if ($au): ?><span class="score <?= score_class((int)($au['score'] ?? 0)) ?>"><?= (int)($au['score'] ?? 0) ?></span><?php endif; ?></div>
+      <form method="post" action="?a=audit-run" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Reviewing… about a minute';"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $p['id'] ?>"><button class="button button-primary" <?= s('ai_api_key') ? '' : 'disabled title="Add Claude API key in Settings"' ?>>✨ <?= $au ? 'Run again' : 'Run AI Review' ?></button></form>
+      <?php if ($au): ?>
+        <p class="verdict"><b><?= e($au['verdict'] ?? '') ?></b></p><p><?= e($au['summary'] ?? '') ?></p>
+        <?php if (!empty($au['quick_wins'])): ?><h3 class="h3">Quick wins</h3><ul class="plain"><?php foreach ($au['quick_wins'] as $w): ?><li>⚡ <?= e($w) ?></li><?php endforeach; ?></ul><?php endif; ?>
+        <h3 class="h3">Issues & fixes</h3><ul class="issues"><?php foreach ($au['issues'] ?? [] as $is): ?><li class="sev-<?= e($is['severity'] ?? 'low') ?>"><span class="sev"><?= e(ucfirst($is['severity'] ?? '')) ?></span><div><b><?= e($is['issue'] ?? '') ?></b><p><?= e($is['fix'] ?? '') ?></p></div></li><?php endforeach; ?></ul>
+        <?php if (!empty($au['missing_topics'])): ?><h3 class="h3">Missing topics to add</h3><ul class="plain"><?php foreach ($au['missing_topics'] as $t): ?><li>+ <?= e($t) ?></li><?php endforeach; ?></ul><?php endif; ?>
+        <h3 class="h3">Suggestions</h3>
+        <?php foreach (['title' => ['suggested_title', 'SEO title'], 'meta' => ['suggested_meta_description', 'Meta description'], 'keyword' => ['suggested_keyword', 'Focus keyword']] as $w => [$k, $l]) if (!empty($au[$k])): ?>
+          <form method="post" action="?a=audit-apply" class="suggest"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $p['id'] ?>"><input type="hidden" name="what" value="<?= $w ?>"><div><small><?= $l ?></small><p><?= e($au[$k]) ?></p></div><button class="button">Apply</button></form>
+        <?php endif; ?>
+        <p class="muted">AI can't see live Google rankings or backlinks — check impressions, position and queries for this URL in Google Search Console.</p>
+      <?php endif; ?></div>
+  </div>
+<?php } elseif ($a === 'audit') {
+  $rows = db()->query("SELECT * FROM posts WHERE type='post' ORDER BY published_at DESC")->fetchAll();
+  $scored = array_map(fn($r) => $r + ['_s' => seo_check($r)['score'], '_ai' => (json_decode((string)$r['ai_audit'], true)['score'] ?? null)], $rows);
+  usort($scored, fn($x, $y) => $x['_s'] <=> $y['_s']); $avg = $scored ? round(array_sum(array_column($scored, '_s')) / count($scored)) : 0; ?>
+  <div class="page-head"><div><h1>SEO Audit</h1><p>Every post scored instantly. Run the AI review on any post to learn why it may not rank and how to fix it.</p></div><span class="date-chip">Average score: <b class="<?= score_class((int)$avg) ?>-t">&nbsp;<?= $avg ?>/100</b></span></div>
+  <table class="wp-list-table"><thead><tr><th class="col-title">Post (weakest first)</th><th class="num">On-page</th><th class="num">AI score</th><th>Top issue</th><th class="num">Views</th><th class="num">Clicks</th></tr></thead><tbody>
+  <?php foreach ($scored as $r): $fail = array_values(array_filter(seo_check($r)['checks'], fn($c) => !$c[2])); ?><tr>
+    <td class="col-title"><strong><a class="row-title" href="?a=audit&id=<?= $r['id'] ?>"><?= e($r['title']) ?></a><?= $r['status'] === 'draft' ? ' <span class="post-state">— Draft</span>' : '' ?></strong><div class="row-actions"><a href="?a=audit&id=<?= $r['id'] ?>">Audit</a> | <a href="?a=edit&id=<?= $r['id'] ?>">Edit</a></div></td>
+    <td class="num"><span class="score sm <?= score_class($r['_s']) ?>"><?= $r['_s'] ?></span></td><td class="num"><?= $r['_ai'] !== null ? '<span class="score sm ' . score_class((int)$r['_ai']) . '">' . (int)$r['_ai'] . '</span>' : '—' ?></td>
+    <td><small><?= $fail ? e($fail[0][4]) : '✓ All checks pass' ?></small></td><td class="num"><?= (int)$r['views'] ?></td><td class="num"><?= (int)$r['clicks'] ?></td></tr><?php endforeach; if (!$scored) echo '<tr><td colspan="6">No posts yet.</td></tr>'; ?>
+  </tbody></table>
 <?php } elseif ($a === 'users') {
   $edit = isset($_GET['id']) ? db()->query('SELECT * FROM users WHERE id=' . (int)$_GET['id'])->fetch() : null;
   $u = $edit ?: ['id' => 0, 'username' => '', 'name' => '', 'email' => '', 'role' => 'editor']; ?>
@@ -358,13 +414,14 @@ if ($a === 'dashboard') {
   <div class="page-head"><div><h1>AI Writer</h1><p>Give a title and your affiliate link — a full, SEO-ready article is written and the affiliate link is added automatically.</p></div></div>
   <?php if (!$hasKey): ?><div class="notice" style="border-left-color:#f59e0b">Add your Claude API key first: <?= $ROLE === 'admin' ? '<a href="?a=settings&tab=AI+%26+Tracking">Settings → AI &amp; Tracking</a>' : 'ask an administrator to add it in Settings → AI &amp; Tracking' ?>.</div><?php endif; ?>
   <div class="cols"><form method="post" action="?a=ai-gen" class="card" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Writing… this takes about a minute';"><?= csrf_field() ?>
-    <?= field('title', 'Blog title *', 'text', $f['title'] ?? '', 'e.g. Lycamobile Review 2026: Plans, Coverage & Is It Worth It?') ?>
+    <?= field('keyword', 'Focus keyword *', 'text', $f['keyword'] ?? '', 'e.g. best prepaid sim for international calls') ?>
+    <?= field('title', 'Title (optional)', 'text', $f['title'] ?? '', 'leave blank and AI writes an SEO title') ?>
     <div class="g2"><?= field('aff_name', 'Brand / product name', 'text', $f['aff_name'] ?? '', 'e.g. Lycamobile') ?><?= field('aff_url', 'Affiliate link', 'url', $f['aff_url'] ?? '', 'https://…') ?></div>
-    <div class="g2"><?= field('keyword', 'Focus keyword (SEO)', 'text', $f['keyword'] ?? '') ?><?= field('words', 'Length (words)', 'number', (string)($f['words'] ?? s('ai_words'))) ?></div>
+    <?= field('words', 'Length (words)', 'number', (string)($f['words'] ?? s('ai_words'))) ?>
     <label>Category<select name="category_id"><option value="">— None —</option><?php foreach (categories() as $c): ?><option value="<?= $c['id'] ?>" <?= ($f['category_id'] ?? 0) == $c['id'] ? 'selected' : '' ?>><?= e($c['name']) ?></option><?php endforeach; ?></select></label>
     <?= field('notes', 'Extra instructions / facts (optional)', 'textarea', $f['notes'] ?? '', 'prices, features, pros/cons, audience, country…') ?>
     <button class="button button-primary button-large block" style="margin-top:18px" <?= $hasKey ? '' : 'disabled' ?>>✨ Write Article</button></form>
-    <div class="box"><h3>What you get</h3><ul class="plain"><li>✓ Full article with numbered H2 sections, intro & FAQ</li><li>✓ Affiliate link placed naturally in the text</li><li>✓ "Ready to explore? → Visit Brand" box at the end</li><li>✓ SEO title, meta description, tags & excerpt</li><li>✓ Saved as a <b>Draft</b> — you review before publishing</li></ul>
+    <div class="box"><h3>What you get</h3><ul class="plain"><li>✓ Full article with numbered H2 sections, intro & FAQ</li><li>✓ Affiliate link placed naturally in the text</li><li>✓ "Ready to explore? → Visit Brand" box at the end</li><li>✓ SEO title, meta description, tags & excerpt</li><li>✓ Image recommendations — upload them right where they belong</li><li>✓ Saved as a <b>Draft</b> — you review before publishing</li></ul>
       <p class="muted">Tip: add real facts (prices, plans, your experience) in “Extra instructions” — AI can make mistakes, so always check details before publishing.</p></div></div>
 <?php } elseif ($a === 'profile') { $u = db()->query('SELECT * FROM users WHERE id=' . $uid)->fetch(); ?>
   <h1 class="wp-heading">Profile</h1>
@@ -372,7 +429,7 @@ if ($a === 'dashboard') {
     <?= field('name', 'Display name (author)', 'text', $u['name']) ?><?= field('bio', 'Author bio', 'textarea', $u['bio']) ?><?= field('avatar', 'Photo', 'image', $u['avatar']) ?>
     <h3 style="margin-top:20px">Change password</h3><?= field('old', 'Current password', 'password') ?><?= field('new', 'New password (min 10)', 'password') ?>
     <button class="button button-primary" style="margin-top:16px">Save</button></form>
-  <script>window.PRODUCTS=null;</script><script src="/admin/editor.js?v=3"></script>
+  <script>window.PRODUCTS=null;</script><script src="/admin/editor.js?v=4"></script>
 <?php } elseif ($a === 'subs') { $rows = db()->query('SELECT * FROM subscribers ORDER BY created_at DESC')->fetchAll(); ?>
   <h1 class="wp-heading">Subscribers <a class="page-title-action" href="?a=export">Export CSV</a></h1><p class="muted"><?= count($rows) ?> subscribers</p>
   <table class="wp-list-table"><tr><th>Email</th><th>Date</th><th></th></tr><?php foreach ($rows as $r): ?><tr><td><?= e($r['email']) ?></td><td><?= e(nice_date($r['created_at'])) ?></td>
@@ -387,14 +444,14 @@ echo '</main></div><script>window.CSRF=' . json_encode(csrf()) . ';</script></bo
 
 /* ---------- view helpers ---------- */
 function admin_head(string $a, string $flash): void {
-  global $ROLE; $nav = [['dashboard', 'home', 'Dashboard'], ['posts', 'doc', 'Posts'], ['ai', 'bulb', 'AI Writer'], ['pages', 'book', 'Pages'], ['cats', 'grid', 'Categories'], ['subs', 'mail', 'Subscribers'], '-',
+  global $ROLE; $nav = [['dashboard', 'home', 'Dashboard'], ['posts', 'doc', 'Posts'], ['ai', 'bulb', 'AI Writer'], ['audit', 'chart', 'SEO Audit'], ['pages', 'book', 'Pages'], ['cats', 'grid', 'Categories'], ['subs', 'mail', 'Subscribers'], '-',
     ['users', 'users', 'Users'], ['settings', 'gear', 'Settings'], ['redirects', 'arrow', 'Redirects'], ['profile', 'user', 'Profile']];
   if ($ROLE !== 'admin') $nav = array_values(array_filter($nav, fn($n) => $n === '-' || !in_array($n[0], ['subs', 'users', 'settings', 'redirects'], true)));
   $cur = $a === 'edit' ? ((($_GET['type'] ?? '') === 'page' || (isset($_GET['id']) && db()->query('SELECT type FROM posts WHERE id=' . (int)$_GET['id'])->fetchColumn() === 'page')) ? 'pages' : 'posts') : ($a === 'quickdraft' ? 'dashboard' : $a);
   $me = db()->query('SELECT name, username, avatar FROM users WHERE id=' . (int)$_SESSION['uid'])->fetch(); $nm = $me['name'] ?: $me['username'];
-  $titles = ['dashboard' => 'Dashboard', 'posts' => 'Posts', 'pages' => 'Pages', 'cats' => 'Categories', 'subs' => 'Subscribers', 'settings' => 'Settings', 'redirects' => 'Redirects', 'profile' => 'Profile', 'users' => 'Users', 'ai' => 'AI Writer']; ?>
+  $titles = ['dashboard' => 'Dashboard', 'posts' => 'Posts', 'pages' => 'Pages', 'cats' => 'Categories', 'subs' => 'Subscribers', 'settings' => 'Settings', 'redirects' => 'Redirects', 'profile' => 'Profile', 'users' => 'Users', 'ai' => 'AI Writer', 'audit' => 'SEO Audit']; ?>
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title><?= e($titles[$cur] ?? 'Admin') ?> · <?= e(s('site_name')) ?> CMS</title>
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"><link rel="stylesheet" href="/admin/admin.css?v=5"></head><body class="cms">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"><link rel="stylesheet" href="/admin/admin.css?v=6"></head><body class="cms">
 <aside id="sidebar">
   <a class="sb-brand" href="?a=dashboard"><span class="sb-logo"><?= tf_icon('users', 22) ?></span><span><?= e(s('site_name')) ?><br>CMS</span></a>
   <nav><?php foreach ($nav as $n): if ($n === '-') { echo '<hr>'; continue; } [$k, $ic, $l] = $n; ?><a class="<?= $cur === $k ? 'on' : '' ?>" href="?a=<?= $k ?>"><?= tf_icon($ic, 19) ?><span><?= $l ?></span></a><?php endforeach; ?>
@@ -412,7 +469,7 @@ function admin_head(string $a, string $flash): void {
   <main id="content"><?php if ($flash): ?><div class="notice"><?= $flash ?></div><?php endif;
 }
 function auth_page(string $title, string $btn, string $err): void { ?>
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title><?= e($title) ?></title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"><link rel="stylesheet" href="/admin/admin.css?v=5"></head>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title><?= e($title) ?></title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"><link rel="stylesheet" href="/admin/admin.css?v=6"></head>
 <body class="login"><div class="login-wrap"><div class="login-logo"><span class="sb-logo"><?= tf_icon('users', 22) ?></span><?= e(s('site_name')) ?> CMS</div><form method="post" class="auth-box"><h1><?= e($title) ?></h1><?php if ($err): ?><div class="flash err"><?= e($err) ?></div><?php endif; ?>
 <?= csrf_field() ?><label>Username<input name="username" required autofocus autocomplete="username"></label><label>Password<input type="password" name="password" required autocomplete="current-password"></label><button class="button button-primary button-large block"><?= e($btn) ?></button></form><p class="backto"><a href="/">← Go to <?= e(s('site_name')) ?></a></p></div></body></html>
 <?php }
@@ -430,29 +487,30 @@ function seed(): void {
   foreach ($pages as $title => [$slug, $html]) $pdo->prepare("INSERT OR IGNORE INTO posts (type,title,slug,content,status,published_at,updated_at) VALUES ('page',?,?,?,'published',?,?)")->execute([$title, $slug, $html, $t, $t]);
 }
 
-/* ---------- AI article writer (Anthropic Claude API) ---------- */
+/* ---------- AI article writer ---------- */
 function ai_write(array $in): array {
-  $key = s('ai_api_key'); if ($key === '') return [null, 'No API key set (Settings → AI & Tracking).'];
-  if (!function_exists('curl_init')) return [null, 'PHP curl extension is missing on the server.'];
   $brand = $in['aff_name'] ?: 'the product/service';
-  $aff = $in['aff_url'] ? "Where it helps the reader, link the brand name or a natural call-to-action phrase 2–3 times in the body by wrapping the words like {{aff}}Visit {$brand}{{/aff}} — do NOT write any real URL for it. Do NOT add a separate final call-to-action box; the site adds one automatically." : 'There is no affiliate link; do not add {{aff}} markers.';
-  $prompt = "Write a complete, original, helpful blog article.\n\nTitle: {$in['title']}\nBrand/product: {$brand}\nFocus keyword: " . ($in['keyword'] ?: '(choose the best one)') .
-    "\nLength: about {$in['words']} words\nLanguage: " . s('ai_language') . "\nTone: " . s('ai_tone') . "\nExtra notes from the editor (treat as facts to use): " . ($in['notes'] ?: 'none') .
-    "\n\nRules:\n- HTML only for the body: <p>, <h2>, <h3>, <ul>/<ol>/<li>, <strong>, <em>, <table> with <thead>/<tbody>, <blockquote>. No <h1>, no inline styles, no scripts, no images.\n- Start with a 2–3 paragraph introduction (no heading), then 8–12 <h2> sections (do not number them yourself — the site numbers them), include a pros & cons list, a comparison or quick-facts table where useful, an FAQ section with 4–6 questions as <h3>, and a short conclusion.\n- Use the focus keyword naturally in the first paragraph and in 2–3 headings.\n- Do not invent specific prices, statistics or quotes unless given in the notes; describe them generally instead.\n- {$aff}\n\nReturn ONLY valid JSON (no markdown fences) with these keys: " .
-    '{"content_html": "...", "excerpt": "1–2 sentence summary", "meta_title": "max 60 chars", "meta_description": "140–160 chars", "focus_keyword": "...", "tags": ["3-6 short tags"], "cta_description": "one sentence describing the brand for the affiliate box", "slug": "short-url-slug"}';
-  $body = json_encode(['model' => s('ai_model') ?: 'claude-sonnet-5-5', 'max_tokens' => 16000, 'system' => 'You are an expert SEO content writer for an affiliate review blog. You write accurate, people-first content and always follow the output format exactly.',
-    'messages' => [['role' => 'user', 'content' => $prompt]]]);
-  $ch = curl_init('https://api.anthropic.com/v1/messages');
-  curl_setopt_array($ch, [CURLOPT_POST => true, CURLOPT_POSTFIELDS => $body, CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 280, CURLOPT_CONNECTTIMEOUT => 15,
-    CURLOPT_HTTPHEADER => ['content-type: application/json', 'x-api-key: ' . $key, 'anthropic-version: 2023-06-01']]);
-  $res = curl_exec($ch); $code = curl_getinfo($ch, CURLINFO_HTTP_CODE); $cerr = curl_error($ch); curl_close($ch);
-  if ($res === false) return [null, 'Could not reach the AI service: ' . $cerr];
-  $j = json_decode($res, true);
-  if ($code !== 200) return [null, ($j['error']['message'] ?? 'HTTP ' . $code)];
-  $text = ''; foreach ($j['content'] ?? [] as $b) if (($b['type'] ?? '') === 'text') $text .= $b['text'];
-  $text = trim(preg_replace('/^```(?:json)?|```$/m', '', trim($text)));
-  $a = strpos($text, '{'); $b = strrpos($text, '}');
-  $out = ($a !== false && $b !== false) ? json_decode(substr($text, $a, $b - $a + 1), true) : null;
-  if (!is_array($out) || empty($out['content_html'])) return [null, ($j['stop_reason'] ?? '') === 'max_tokens' ? 'Article was too long — try fewer words.' : 'AI returned an unexpected format. Please try again.'];
+  $aff = $in['aff_url'] ? "Link the brand name or a natural call-to-action phrase 2–3 times in the body by wrapping the words like {{aff}}Check {$brand}{{/aff}} — never write a real URL. Do NOT add a final call-to-action box; the site adds one automatically." : 'There is no affiliate link; do not add {{aff}} markers.';
+  $titleLine = $in['title'] !== '' ? "Title (use exactly): {$in['title']}" : "Title: write a click-worthy, SEO-friendly title (max 65 characters) built around the focus keyword.";
+  $prompt = "Write a complete, original, people-first blog article for an affiliate review blog.\n\n{$titleLine}\nFocus keyword: " . ($in['keyword'] ?: '(choose the best one)') .
+    "\nBrand / offer: {$brand}\nLength: about {$in['words']} words\nLanguage: " . s('ai_language') . "\nTone: " . s('ai_tone') .
+    "\nFacts and notes from the editor (use them, they are true): " . ($in['notes'] ?: 'none') .
+    "\n\nRules:\n- Body HTML only: <p>, <h2>, <h3>, <ul>/<ol>/<li>, <strong>, <em>, <table> with <thead>/<tbody>, <blockquote>. No <h1>, no images, no inline styles, no scripts.\n- Open with 2–3 short paragraphs (no heading) that use the focus keyword in the first sentence and answer the reader's main question quickly.\n- Then 7–11 <h2> sections (don't number them — the site numbers them). Include pros & cons, a quick-facts or comparison table where useful, an FAQ section (4–6 questions as <h3>), and a short conclusion.\n- Use the keyword and close variations naturally in 2–3 headings. Short sentences, short paragraphs.\n- Don't invent specific prices, statistics, ratings or quotes unless they are in the notes — speak generally instead.\n- {$aff}\n- Recommend 3–4 helpful images for inside the article. For each give the exact text of the <h2> it should go under, what the image should show (so the editor can find or shoot it), and SEO alt text.\n\n" .
+    'Return ONLY valid JSON: {"title": "...", "content_html": "...", "excerpt": "1–2 sentences", "meta_title": "max 60 chars", "meta_description": "140–160 chars", "focus_keyword": "...", "tags": ["3–6 tags"], "slug": "short-url-slug", "cta_description": "one sentence about the brand for the affiliate box", "featured_image": {"idea": "...", "alt": "..."}, "images": [{"after_heading": "exact H2 text", "idea": "...", "alt": "..."}]}';
+  [$out, $err] = ai_json('You are an expert SEO content writer for an affiliate review blog. You write accurate, genuinely helpful content and follow the output format exactly.', $prompt, 16000, 'medium');
+  if ($err) return [null, $err];
+  if (empty($out['content_html'])) return [null, 'AI returned an empty article. Please try again.'];
   return [$out, null];
+}
+function ai_audit_post(array $p): array {
+  $chk = seo_check($p); $fails = array_map(fn($c) => '- ' . $c[3] . ': ' . $c[4], array_filter($chk['checks'], fn($c) => !$c[2]));
+  $body = mb_substr(trim(preg_replace('/\s+/', ' ', strip_tags(str_replace(['</p>', '</h2>', '</h3>', '</li>'], "\n", $p['intro'] . $p['content'])))), 0, 30000);
+  preg_match_all('#<h([23])[^>]*>(.*?)</h\1>#is', $p['intro'] . $p['content'], $hs); $outline = implode("\n", array_map(fn($l, $t) => "H$l: " . strip_tags($t), $hs[1], $hs[2]));
+  $prompt = "Audit this blog post as an experienced SEO editor and explain why it may not be ranking on Google, then give concrete fixes.\n\n" .
+    "URL: " . SITE_URL . '/' . $p['slug'] . "\nTitle: {$p['title']}\nSEO title: " . ($p['meta_title'] ?: '(same as title)') . "\nMeta description: " . ($p['meta_desc'] ?: $p['excerpt'] ?: '(none)') .
+    "\nFocus keyword: " . ($p['focus_kw'] ?: '(none set)') . "\nWord count: {$chk['words']}\nRule-based on-page score: {$chk['score']}/100\nFailed automatic checks:\n" . ($fails ? implode("\n", $fails) : 'none') .
+    "\n\nHeading outline:\n$outline\n\nArticle text:\n$body\n\n" .
+    "Judge: search intent match for the keyword, helpfulness and depth vs. what top results usually cover, E-E-A-T signals (first-hand experience, specifics, author credibility), originality vs. generic AI-sounding text, title/meta click appeal, structure, missing subtopics and questions people ask, internal linking opportunities, and affiliate/thin-content risk. You cannot see live rankings or backlinks — say so where it matters and say what to check in Google Search Console.\n\n" .
+    'Return ONLY valid JSON: {"score": 0-100, "verdict": "one sentence", "summary": "2-3 sentences on the main reasons it may not rank", "issues": [{"severity": "high|medium|low", "issue": "...", "fix": "specific action"}], "missing_topics": ["..."], "suggested_title": "max 60 chars", "suggested_meta_description": "140-160 chars", "suggested_keyword": "...", "quick_wins": ["..."]}';
+  return ai_json('You are a senior SEO editor. Be specific, honest and practical. Never claim to know live ranking data.', $prompt, 8000, 'medium');
 }
