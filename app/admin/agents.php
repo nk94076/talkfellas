@@ -101,7 +101,7 @@ function agents_view(): void {
     <?php foreach (array_slice($byPage, 0, 25, true) as $page => $qs): $pp = page_post($page); ?><tr><td class="col-title"><b><?= $pp ? e($pp['title']) : e($page) ?></b><br><small><?= e(implode(' · ', array_map(fn($r) => $r['query'] . ' (#' . round($r['position']) . ')', array_slice($qs, 0, 5)))) ?></small></td>
       <td class="num"><?= array_sum(array_column($qs, 'impressions')) ?></td><td class="num"><?= round(array_sum(array_column($qs, 'position')) / count($qs), 1) ?></td>
       <td><?php if ($pp): ?><form method="post" action="?a=ag-gsc-boost" <?= $busy ?>><?= csrf_field() ?><input type="hidden" name="id" value="<?= $pp['id'] ?>"><input type="hidden" name="kind" value="striking"><button class="button" <?= $dis ?>>🚀 Optimise with AI</button></form><?php endif; ?></td></tr><?php endforeach; if (!$byPage) echo '<tr><td colspan="4">Nothing in striking distance right now.</td></tr>'; ?></tbody></table></div>
-  <div class="dash two">
+  <div class="dash eq">
     <div class="card"><div class="card-h"><?= tf_icon('search', 22) ?><div><h2>Low click-through</h2><small>Seen a lot, clicked little — rewrite the title &amp; meta.</small></div></div>
       <table class="wp-list-table"><thead><tr><th>Page</th><th class="num">Impr.</th><th class="num">CTR</th><th class="num">Pos.</th><th></th></tr></thead><tbody>
       <?php foreach (array_slice($low, 0, 20) as $r): $pp = page_post($r['page']); ?><tr><td><?= $pp ? e($pp['title']) : e($r['page']) ?></td><td class="num"><?= $r['impressions'] ?></td><td class="num"><?= round($r['ctr'] * 100, 1) ?>%<br><small class="muted">expect ~<?= round(expected_ctr($r['position']) * 100) ?>%</small></td><td class="num"><?= round($r['position'], 1) ?></td>
@@ -137,7 +137,7 @@ function agents_view(): void {
   <div class="box"><h3>Your clusters</h3><?php foreach ($list as $l): ?><p><a href="?a=agents&tab=clusters&c=<?= $l['id'] ?>"><?= e($l['topic']) ?></a><br><small class="muted"><?= e(nice_date($l['created_at'])) ?></small></p><?php endforeach; if (!$list) echo '<p class="muted">No clusters yet.</p>'; ?><p><a href="?a=agents&tab=clusters">+ New cluster</a></p></div></div>
 <?php elseif ($tab === 'links'):
   $in = inbound_links(); $orph = array_keys(array_filter($in, fn($n) => $n === 0)); $sug = $_SESSION['link_sugg'] ?? null; ?>
-  <div class="dash two">
+  <div class="dash eq">
     <div class="card"><div class="card-h"><?= tf_icon('arrow', 22) ?><div><h2>Suggest internal links</h2><small>AI finds phrases already in the article and links them to your related posts.</small></div></div>
       <form method="post" action="?a=ag-links-suggest" <?= $busy ?>><?= csrf_field() ?><label>Article</label><?= $postSelect() ?><button class="button button-primary" style="margin-top:12px" <?= $dis ?>>🔗 Suggest links</button></form>
       <?php if ($sug && (int)($_GET['id'] ?? 0) === (int)$sug['id']): ?>
