@@ -49,7 +49,7 @@ $uid = (int)$_SESSION['uid'];
 $ME = db()->query('SELECT * FROM users WHERE id=' . $uid)->fetch();
 if (!$ME) { $_SESSION = []; go(''); }
 $ROLE = $ME['role'] ?: 'admin';
-$ADMIN_ONLY = ['settings', 'users', 'user-save', 'user-del', 'redirects', 'subs', 'export', 'sub-del'];
+$ADMIN_ONLY = ['usage', 'settings', 'users', 'user-save', 'user-del', 'redirects', 'subs', 'export', 'sub-del'];
 if ($ROLE !== 'admin' && in_array($a, $ADMIN_ONLY, true)) go('', 'Only administrators can open that page.');
 
 /* ---------- Actions ---------- */
@@ -175,8 +175,9 @@ if ($a === 'ai-gen' && $post) {
     'meta_title' => mb_substr(trim($out['meta_title'] ?? ''), 0, 70), 'meta_desc' => mb_substr(trim($out['meta_description'] ?? ''), 0, 170), 'focus_kw' => $in['keyword'] ?: trim($out['focus_keyword'] ?? ''),
     'aff_name' => $in['aff_name'], 'aff_url' => $in['aff_url'], 'aff_desc' => mb_substr(trim($out['cta_description'] ?? ''), 0, 220), 'aff_btn' => '', 'numbered' => 1, 'img_suggest' => json_encode(['featured' => $out['featured_image'] ?? null, 'images' => array_slice((array)($out['images'] ?? []), 0, 6)], JSON_UNESCAPED_UNICODE), 'published_at' => now(), 'updated_at' => now()];
   db()->prepare('INSERT INTO posts (' . implode(',', array_keys($f)) . ') VALUES (:' . implode(',:', array_keys($f)) . ')')->execute($f);
+  $newId = (int)db()->lastInsertId(); if (!empty($GLOBALS['AI_LAST_USAGE_ID'])) db()->prepare('UPDATE ai_usage SET post_id=? WHERE id=?')->execute([$newId, $GLOBALS['AI_LAST_USAGE_ID']]);
   unset($_SESSION['ai_form']);
-  go('a=edit&id=' . db()->lastInsertId(), 'AI draft ready ✓ — see “AI image suggestions” on the right to add images, review the text, then set Status → Published.');
+  go('a=edit&id=' . $newId, 'AI draft ready ✓ — see “AI image suggestions” on the right to add images, review the text, then set Status → Published.');
 }
 
 if ($a === 'audit-run' && $post) {
@@ -184,6 +185,7 @@ if ($a === 'audit-run' && $post) {
   $st = db()->prepare('SELECT * FROM posts WHERE id=?'); $st->execute([$id]); $p = $st->fetch() ?: go('a=audit', 'Post not found.');
   [$out, $err] = ai_audit_post($p);
   if ($err) go("a=audit&id=$id", '<b>AI error:</b> ' . e($err));
+  if (!empty($GLOBALS['AI_LAST_USAGE_ID'])) db()->prepare('UPDATE ai_usage SET post_id=? WHERE id=?')->execute([$id, $GLOBALS['AI_LAST_USAGE_ID']]);
   db()->prepare('UPDATE posts SET ai_audit=?, audit_at=? WHERE id=?')->execute([json_encode($out, JSON_UNESCAPED_UNICODE), now(), $id]);
   go("a=audit&id=$id", 'AI audit complete ✓');
 }
@@ -394,6 +396,33 @@ if ($a === 'dashboard') {
     <td class="num"><span class="score sm <?= score_class($r['_s']) ?>"><?= $r['_s'] ?></span></td><td class="num"><?= $r['_ai'] !== null ? '<span class="score sm ' . score_class((int)$r['_ai']) . '">' . (int)$r['_ai'] . '</span>' : '—' ?></td>
     <td><small><?= $fail ? e($fail[0][4]) : '✓ All checks pass' ?></small></td><td class="num"><?= (int)$r['views'] ?></td><td class="num"><?= (int)$r['clicks'] ?></td></tr><?php endforeach; if (!$scored) echo '<tr><td colspan="6">No posts yet.</td></tr>'; ?>
   </tbody></table>
+<?php } elseif ($a === 'usage') {
+  $range = in_array($_GET['r'] ?? '', ['7', '30', '90', 'all'], true) ? $_GET['r'] : '30';
+  $where = $range === 'all' ? '1' : "u.created_at >= datetime('now','localtime','-$range days')";
+  $sum = fn($w) => db()->query("SELECT COUNT(*) n, COALESCE(SUM(input_tokens),0) i, COALESCE(SUM(output_tokens),0) o, COALESCE(SUM(cost),0) c FROM ai_usage u WHERE $w")->fetch();
+  $today = $sum("date(u.created_at) = date('now','localtime')"); $month = $sum("strftime('%Y-%m', u.created_at) = strftime('%Y-%m','now','localtime')"); $all = $sum('1'); $rng = $sum($where);
+  $byUser = db()->query("SELECT COALESCE(us.name, us.username, 'deleted user') who, COUNT(*) n, SUM(u.input_tokens + u.output_tokens) t, SUM(u.cost) c FROM ai_usage u LEFT JOIN users us ON us.id=u.user_id WHERE $where GROUP BY u.user_id ORDER BY c DESC")->fetchAll();
+  $byAct = db()->query("SELECT u.action, u.model, COUNT(*) n, AVG(u.input_tokens) ai, AVG(u.output_tokens) ao, AVG(u.cost) ac, SUM(u.cost) c FROM ai_usage u WHERE $where GROUP BY u.action, u.model ORDER BY c DESC")->fetchAll();
+  $recent = db()->query("SELECT u.*, COALESCE(us.name, us.username) who, p.title FROM ai_usage u LEFT JOIN users us ON us.id=u.user_id LEFT JOIN posts p ON p.id=u.post_id ORDER BY u.id DESC LIMIT 50")->fetchAll();
+  $labels = ['write' => 'AI Writer', 'audit' => 'SEO Audit', 'ai' => 'Other']; $m = fn($v) => '$' . number_format($v, $v < 1 ? 3 : 2); $k = fn($v) => $v >= 1e6 ? round($v / 1e6, 2) . 'M' : ($v >= 1e3 ? round($v / 1e3, 1) . 'K' : (string)(int)$v); ?>
+  <div class="page-head"><div><h1>AI Usage</h1><p>Tokens and cost of every AI request — visible to administrators only. Costs are estimated from list prices; your Anthropic Console shows the exact bill.</p></div>
+    <nav class="subsubsub"><?php foreach (['7' => '7 days', '30' => '30 days', '90' => '90 days', 'all' => 'All time'] as $rv => $rl): ?><a class="<?= $range === $rv ? 'current' : '' ?>" href="?a=usage&r=<?= $rv ?>"><?= $rl ?></a><?php endforeach; ?></nav></div>
+  <div class="stats"><?php foreach ([['Today', $today, 'violet'], ['This month', $month, 'blue'], [$range === 'all' ? 'All time' : "Last $range days", $rng, 'green'], ['All time', $all, 'amber']] as [$lbl, $r, $col]): ?>
+    <div class="stat <?= $col ?>"><span class="st-ic"><?= tf_icon('chart', 22) ?></span><span><b><?= $m($r['c']) ?></b><small><?= $lbl ?> · <?= (int)$r['n'] ?> requests · <?= $k($r['i'] + $r['o']) ?> tokens</small></span></div><?php endforeach; ?></div>
+  <div class="dash two">
+    <div class="card"><div class="card-h"><?= tf_icon('users', 22) ?><div><h2>By user</h2></div></div>
+      <table class="wp-list-table"><thead><tr><th>User</th><th class="num">Requests</th><th class="num">Tokens</th><th class="num">Cost</th></tr></thead><tbody>
+      <?php foreach ($byUser as $r): ?><tr><td><?= e($r['who']) ?></td><td class="num"><?= $r['n'] ?></td><td class="num"><?= $k($r['t']) ?></td><td class="num"><b><?= $m($r['c']) ?></b></td></tr><?php endforeach; if (!$byUser) echo '<tr><td colspan="4">No AI usage yet.</td></tr>'; ?></tbody></table></div>
+    <div class="card"><div class="card-h"><?= tf_icon('bulb', 22) ?><div><h2>By feature & model</h2><small>Average per request helps you plan your budget</small></div></div>
+      <table class="wp-list-table"><thead><tr><th>Feature</th><th>Model</th><th class="num">Requests</th><th class="num">Avg tokens (in / out)</th><th class="num">Avg cost</th><th class="num">Total</th></tr></thead><tbody>
+      <?php foreach ($byAct as $r): ?><tr><td><?= e($labels[$r['action']] ?? $r['action']) ?></td><td><small><?= e($r['model']) ?></small></td><td class="num"><?= $r['n'] ?></td><td class="num"><?= $k($r['ai']) ?> / <?= $k($r['ao']) ?></td><td class="num"><?= $m($r['ac']) ?></td><td class="num"><b><?= $m($r['c']) ?></b></td></tr><?php endforeach; if (!$byAct) echo '<tr><td colspan="6">No AI usage yet.</td></tr>'; ?></tbody></table>
+      <?php if ($byAct): $w = array_values(array_filter($byAct, fn($r) => $r['action'] === 'write')); if ($w && $w[0]['ac'] > 0): ?><p class="muted">At the current average, $100 ≈ <b><?= number_format(floor(100 / $w[0]['ac'])) ?> articles</b> with <?= e($w[0]['model']) ?>.</p><?php endif; endif; ?></div>
+  </div>
+  <div class="card"><div class="card-h"><?= tf_icon('clock', 22) ?><div><h2>Recent requests</h2><small>Last 50</small></div></div>
+    <table class="wp-list-table"><thead><tr><th>Date</th><th>User</th><th>Feature</th><th>Post</th><th>Model</th><th class="num">Input</th><th class="num">Output</th><th class="num">Cost</th></tr></thead><tbody>
+    <?php foreach ($recent as $r): ?><tr><td class="date"><?= e(nice_date($r['created_at'], 'M j, g:i a')) ?></td><td><?= e($r['who'] ?: '—') ?></td><td><?= e($labels[$r['action']] ?? $r['action']) ?><?= $r['ok'] ? '' : ' <span class="tag-draft">declined</span>' ?></td>
+      <td><?= $r['post_id'] && $r['title'] ? '<a href="?a=edit&id=' . (int)$r['post_id'] . '">' . e(mb_strimwidth($r['title'], 0, 40, '…')) . '</a>' : '—' ?></td><td><small><?= e($r['model']) ?></small></td>
+      <td class="num"><?= number_format($r['input_tokens']) ?></td><td class="num"><?= number_format($r['output_tokens']) ?></td><td class="num"><b><?= $m($r['cost']) ?></b></td></tr><?php endforeach; if (!$recent) echo '<tr><td colspan="8">No AI usage yet.</td></tr>'; ?></tbody></table></div>
 <?php } elseif ($a === 'users') {
   $edit = isset($_GET['id']) ? db()->query('SELECT * FROM users WHERE id=' . (int)$_GET['id'])->fetch() : null;
   $u = $edit ?: ['id' => 0, 'username' => '', 'name' => '', 'email' => '', 'role' => 'editor']; ?>
@@ -445,11 +474,11 @@ echo '</main></div><script>window.CSRF=' . json_encode(csrf()) . ';</script></bo
 /* ---------- view helpers ---------- */
 function admin_head(string $a, string $flash): void {
   global $ROLE; $nav = [['dashboard', 'home', 'Dashboard'], ['posts', 'doc', 'Posts'], ['ai', 'bulb', 'AI Writer'], ['audit', 'chart', 'SEO Audit'], ['pages', 'book', 'Pages'], ['cats', 'grid', 'Categories'], ['subs', 'mail', 'Subscribers'], '-',
-    ['users', 'users', 'Users'], ['settings', 'gear', 'Settings'], ['redirects', 'arrow', 'Redirects'], ['profile', 'user', 'Profile']];
-  if ($ROLE !== 'admin') $nav = array_values(array_filter($nav, fn($n) => $n === '-' || !in_array($n[0], ['subs', 'users', 'settings', 'redirects'], true)));
+    ['usage', 'chart', 'AI Usage'], ['users', 'users', 'Users'], ['settings', 'gear', 'Settings'], ['redirects', 'arrow', 'Redirects'], ['profile', 'user', 'Profile']];
+  if ($ROLE !== 'admin') $nav = array_values(array_filter($nav, fn($n) => $n === '-' || !in_array($n[0], ['subs', 'users', 'settings', 'redirects', 'usage'], true)));
   $cur = $a === 'edit' ? ((($_GET['type'] ?? '') === 'page' || (isset($_GET['id']) && db()->query('SELECT type FROM posts WHERE id=' . (int)$_GET['id'])->fetchColumn() === 'page')) ? 'pages' : 'posts') : ($a === 'quickdraft' ? 'dashboard' : $a);
   $me = db()->query('SELECT name, username, avatar FROM users WHERE id=' . (int)$_SESSION['uid'])->fetch(); $nm = $me['name'] ?: $me['username'];
-  $titles = ['dashboard' => 'Dashboard', 'posts' => 'Posts', 'pages' => 'Pages', 'cats' => 'Categories', 'subs' => 'Subscribers', 'settings' => 'Settings', 'redirects' => 'Redirects', 'profile' => 'Profile', 'users' => 'Users', 'ai' => 'AI Writer', 'audit' => 'SEO Audit']; ?>
+  $titles = ['dashboard' => 'Dashboard', 'posts' => 'Posts', 'pages' => 'Pages', 'cats' => 'Categories', 'subs' => 'Subscribers', 'settings' => 'Settings', 'redirects' => 'Redirects', 'profile' => 'Profile', 'users' => 'Users', 'ai' => 'AI Writer', 'audit' => 'SEO Audit', 'usage' => 'AI Usage']; ?>
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title><?= e($titles[$cur] ?? 'Admin') ?> · <?= e(s('site_name')) ?> CMS</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"><link rel="stylesheet" href="/admin/admin.css?v=6"></head><body class="cms">
 <aside id="sidebar">
@@ -497,7 +526,7 @@ function ai_write(array $in): array {
     "\nFacts and notes from the editor (use them, they are true): " . ($in['notes'] ?: 'none') .
     "\n\nRules:\n- Body HTML only: <p>, <h2>, <h3>, <ul>/<ol>/<li>, <strong>, <em>, <table> with <thead>/<tbody>, <blockquote>. No <h1>, no images, no inline styles, no scripts.\n- Open with 2–3 short paragraphs (no heading) that use the focus keyword in the first sentence and answer the reader's main question quickly.\n- Then 7–11 <h2> sections (don't number them — the site numbers them). Include pros & cons, a quick-facts or comparison table where useful, an FAQ section (4–6 questions as <h3>), and a short conclusion.\n- Use the keyword and close variations naturally in 2–3 headings. Short sentences, short paragraphs.\n- Don't invent specific prices, statistics, ratings or quotes unless they are in the notes — speak generally instead.\n- {$aff}\n- Recommend 3–4 helpful images for inside the article. For each give the exact text of the <h2> it should go under, what the image should show (so the editor can find or shoot it), and SEO alt text.\n\n" .
     'Return ONLY valid JSON: {"title": "...", "content_html": "...", "excerpt": "1–2 sentences", "meta_title": "max 60 chars", "meta_description": "140–160 chars", "focus_keyword": "...", "tags": ["3–6 tags"], "slug": "short-url-slug", "cta_description": "one sentence about the brand for the affiliate box", "featured_image": {"idea": "...", "alt": "..."}, "images": [{"after_heading": "exact H2 text", "idea": "...", "alt": "..."}]}';
-  [$out, $err] = ai_json('You are an expert SEO content writer for an affiliate review blog. You write accurate, genuinely helpful content and follow the output format exactly.', $prompt, 16000, 'medium');
+  [$out, $err] = ai_json('You are an expert SEO content writer for an affiliate review blog. You write accurate, genuinely helpful content and follow the output format exactly.', $prompt, 16000, 'medium', 'write');
   if ($err) return [null, $err];
   if (empty($out['content_html'])) return [null, 'AI returned an empty article. Please try again.'];
   return [$out, null];
@@ -512,5 +541,5 @@ function ai_audit_post(array $p): array {
     "\n\nHeading outline:\n$outline\n\nArticle text:\n$body\n\n" .
     "Judge: search intent match for the keyword, helpfulness and depth vs. what top results usually cover, E-E-A-T signals (first-hand experience, specifics, author credibility), originality vs. generic AI-sounding text, title/meta click appeal, structure, missing subtopics and questions people ask, internal linking opportunities, and affiliate/thin-content risk. You cannot see live rankings or backlinks — say so where it matters and say what to check in Google Search Console.\n\n" .
     'Return ONLY valid JSON: {"score": 0-100, "verdict": "one sentence", "summary": "2-3 sentences on the main reasons it may not rank", "issues": [{"severity": "high|medium|low", "issue": "...", "fix": "specific action"}], "missing_topics": ["..."], "suggested_title": "max 60 chars", "suggested_meta_description": "140-160 chars", "suggested_keyword": "...", "quick_wins": ["..."]}';
-  return ai_json('You are a senior SEO editor. Be specific, honest and practical. Never claim to know live ranking data.', $prompt, 8000, 'medium');
+  return ai_json('You are a senior SEO editor. Be specific, honest and practical. Never claim to know live ranking data.', $prompt, 8000, 'medium', 'audit');
 }

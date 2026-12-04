@@ -28,6 +28,9 @@ function db(): PDO {
     CREATE TABLE IF NOT EXISTS redirects (src TEXT PRIMARY KEY, dest TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS clicks (id INTEGER PRIMARY KEY, post_id INTEGER, url TEXT, label TEXT, created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS ix_clicks ON clicks(post_id, created_at);
+    CREATE TABLE IF NOT EXISTS ai_usage (id INTEGER PRIMARY KEY, user_id INTEGER, action TEXT, post_id INTEGER, model TEXT, input_tokens INTEGER DEFAULT 0,
+      output_tokens INTEGER DEFAULT 0, cache_tokens INTEGER DEFAULT 0, cost REAL DEFAULT 0, ok INTEGER DEFAULT 1, created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS ix_ai_usage ON ai_usage(created_at);
   ");
   // add columns to older databases
   $add = ['users' => ['role' => "TEXT DEFAULT 'admin'", 'email' => "TEXT DEFAULT ''"],

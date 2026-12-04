@@ -1,6 +1,17 @@
 <?php
 /* ---------- Claude API (raw HTTP, same as the rest of this PHP app) ---------- */
-function ai_call(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium'): array {
+// USD per 1M tokens [input, output] — list prices; edit if Anthropic changes them
+function ai_prices(): array { return ['claude-opus-5-5' => [4, 20], 'claude-sonnet-5-5' => [2, 10], 'claude-haiku-5-5' => [0.10, 0.50], 'claude-fable-5-2' => [8, 40], 'claude-opus-5' => [5, 25], 'claude-sonnet-5' => [2, 10]]; }
+function ai_log(string $action, string $model, array $u, bool $ok): void {
+  [$pi, $po] = ai_prices()[$model] ?? [4, 20];
+  $in = (int)($u['input_tokens'] ?? 0); $out = (int)($u['output_tokens'] ?? 0);
+  $cw = (int)($u['cache_creation_input_tokens'] ?? 0); $cr = (int)($u['cache_read_input_tokens'] ?? 0);
+  $cost = ($in * $pi + $cw * $pi * 1.25 + $cr * $pi * 0.1 + $out * $po) / 1e6;
+  db()->prepare('INSERT INTO ai_usage (user_id, action, model, input_tokens, output_tokens, cache_tokens, cost, ok, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+    ->execute([(int)($_SESSION['uid'] ?? 0), $action, $model, $in + $cw + $cr, $out, $cw + $cr, $cost, (int)$ok, now()]);
+  $GLOBALS['AI_LAST_USAGE_ID'] = (int)db()->lastInsertId();
+}
+function ai_call(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium', string $action = 'ai'): array {
   $key = s('ai_api_key'); if ($key === '') return [null, 'No API key set (Settings → AI & Tracking).'];
   if (!function_exists('curl_init')) return [null, 'PHP curl extension is missing on the server.'];
   $model = s('ai_model') ?: 'claude-opus-5-5';
@@ -17,14 +28,15 @@ function ai_call(string $system, string $prompt, int $maxTokens = 16000, string 
   $j = json_decode($res, true);
   if ($code !== 200) return [null, $j['error']['message'] ?? ('HTTP ' . $code)];
   $stop = $j['stop_reason'] ?? '';
+  ai_log($action, $j['model'] ?? $model, $j['usage'] ?? [], $stop !== 'refusal');
   if ($stop === 'refusal') return [null, 'The AI declined this request' . (isset($j['stop_details']['explanation']) ? ': ' . $j['stop_details']['explanation'] : '.')];
   $text = ''; foreach ($j['content'] ?? [] as $b) if (($b['type'] ?? '') === 'text') $text .= $b['text'];
   if ($stop === 'max_tokens' && $text === '') return [null, 'The AI ran out of room — try a shorter article.'];
   return [$text, null];
 }
 /** Ask for JSON and decode it. */
-function ai_json(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium'): array {
-  [$text, $err] = ai_call($system, $prompt, $maxTokens, $effort);
+function ai_json(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium', string $action = 'ai'): array {
+  [$text, $err] = ai_call($system, $prompt, $maxTokens, $effort, $action);
   if ($err) return [null, $err];
   $text = trim(preg_replace('/^```(?:json)?|```$/m', '', trim($text)));
   $a = strpos($text, '{'); $b = strrpos($text, '}');
