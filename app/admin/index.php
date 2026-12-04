@@ -32,7 +32,7 @@ if (!$hasUser) {
   if ($post) {
     check_csrf(); $u = trim($_POST['username'] ?? ''); $p = $_POST['password'] ?? '';
     if (strlen($u) < 3 || strlen($p) < 10) $err = 'Username min 3 chars, password min 10 chars.';
-    else { db()->prepare("INSERT INTO users (username, pass_hash, name, role) VALUES (?,?,?,'admin')")->execute([$u, password_hash($p, PASSWORD_DEFAULT), $u]); seed(); session_regenerate_id(true); $_SESSION['uid'] = 1; set_staff_cookie(1); go('', 'Welcome! Your site is ready — start with Settings, then add posts.'); }
+    else { db()->prepare("INSERT INTO users (username, pass_hash, name, role) VALUES (?,?,?,'superadmin')")->execute([$u, password_hash($p, PASSWORD_DEFAULT), $u]); seed(); session_regenerate_id(true); $_SESSION['uid'] = 1; set_staff_cookie(1); go('', 'Welcome! Your site is ready — start with Settings, then add posts.'); }
   }
   auth_page('Create admin account', 'Create Account', $err); exit;
 }
@@ -50,9 +50,30 @@ if (empty($_SESSION['uid'])) {
 $uid = (int)$_SESSION['uid'];
 $ME = db()->query('SELECT * FROM users WHERE id=' . $uid)->fetch();
 if (!$ME) { $_SESSION = []; go(''); }
+// One super admin: if none exists yet, promote the oldest administrator.
+if (!db()->query("SELECT COUNT(*) FROM users WHERE role='superadmin'")->fetchColumn()) db()->exec("UPDATE users SET role='superadmin' WHERE id=(SELECT id FROM users WHERE role='admin' OR role='' OR role IS NULL ORDER BY id LIMIT 1)");
+$ME = db()->query('SELECT * FROM users WHERE id=' . $uid)->fetch();
 $ROLE = $ME['role'] ?: 'admin';
+$SUPER = $ROLE === 'superadmin'; $ISADMIN = $SUPER || $ROLE === 'admin';
+$IMPERSONATOR = (int)($_SESSION['real_uid'] ?? 0);
+$SUPER_ONLY = ['impersonate'];
+if (!$SUPER && in_array($a, $SUPER_ONLY, true)) go('', 'Only the super admin can do that.');
 $ADMIN_ONLY = ['usage', 'settings', 'users', 'user-save', 'user-del', 'redirects', 'subs', 'export', 'sub-del'];
-if ($ROLE !== 'admin' && in_array($a, $ADMIN_ONLY, true)) go('', 'Only administrators can open that page.');
+$ADMIN_ONLY = array_values(array_diff($ADMIN_ONLY, ['usage'])); // everyone sees their own usage
+if (!$ISADMIN && in_array($a, $ADMIN_ONLY, true)) go('', 'Only administrators can open that page.');
+if ($a === 'settings' && !$SUPER && ($_GET['tab'] ?? '') === 'AI & Tracking') go('a=settings', 'Only the super admin can change AI settings.');
+
+/* ---------- Login as another user (super admin) ---------- */
+if ($a === 'impersonate' && $post) {
+  check_csrf(); $tid = (int)($_POST['id'] ?? 0);
+  if ($tid === $uid || !db()->query('SELECT COUNT(*) FROM users WHERE id=' . $tid)->fetchColumn()) go('a=users', 'Pick another user.');
+  session_regenerate_id(true); $_SESSION['real_uid'] = $uid; $_SESSION['uid'] = $tid;
+  go('', 'You are now logged in as this user. Use “Back to my account” in the purple bar to return.');
+}
+if ($a === 'unimpersonate') {
+  if ($IMPERSONATOR) { session_regenerate_id(true); $_SESSION['uid'] = $IMPERSONATOR; unset($_SESSION['real_uid']); }
+  go('a=users', 'Back in your super admin account ✓');
+}
 
 /* ---------- Actions ---------- */
 if ($a === 'upload' && $post) {
@@ -114,7 +135,8 @@ if ($a === 'cat-save' && $post) {
 if ($a === 'cat-del' && $post) { check_csrf(); db()->prepare('DELETE FROM categories WHERE id=?')->execute([(int)$_POST['id']]); go('a=cats', 'Category deleted.'); }
 if ($a === 'settings' && $post) {
   check_csrf(); $ins = db()->prepare('INSERT OR REPLACE INTO settings (k, v) VALUES (?,?)'); $d = defaults();
-  foreach ($_POST['s'] ?? [] as $k => $v) { if (!array_key_exists($k, $d) || (in_array($k, ['ai_api_key', 'gsc_sa'], true) && trim($v) === '')) continue;
+  $aiKeys = ['ai_api_key', 'ai_model', 'ai_words', 'ai_language', 'ai_tone', 'ai_total_budget', 'ai_autofix', 'ai_research', 'seo_ga_id', 'track_clicks', 'cta_eyebrow'];
+  foreach ($_POST['s'] ?? [] as $k => $v) { if (!$SUPER && in_array($k, $aiKeys, true)) continue; if (!array_key_exists($k, $d) || (in_array($k, ['ai_api_key', 'gsc_sa'], true) && trim($v) === '')) continue;
     if ($k === 'gsc_sa' && !is_array(json_decode($v, true))) continue; if ($k === 'ai_model' && !isset(ai_prices()[$v])) continue; $ins->execute([$k, is_array($v) ? end($v) : trim($v)]); }
   go('a=settings&tab=' . urlencode($_POST['tab'] ?? ''), 'Settings saved ✓');
 }
@@ -150,10 +172,13 @@ if ($a === 'quickdraft' && $post) {
 if ($a === 'user-save' && $post) {
   check_csrf(); $id = (int)($_POST['id'] ?? 0); $un = trim($_POST['username'] ?? ''); $pw = $_POST['password'] ?? '';
   $role = in_array($_POST['role'] ?? '', ['admin', 'editor'], true) ? $_POST['role'] : 'editor';
+  $cur = $id ? db()->query('SELECT * FROM users WHERE id=' . $id)->fetch() : null;
+  if ($cur && $cur['role'] === 'superadmin') { if (!$SUPER) go('a=users', 'Only the super admin can edit the super admin account.'); $role = 'superadmin'; }
   if (!preg_match('/^[A-Za-z0-9_.@-]{3,40}$/', $un)) go('a=users' . ($id ? "&id=$id" : ''), 'Username: 3–40 letters, numbers or . _ - @');
   if (!$id && strlen($pw) < 10) go('a=users', 'Password must be at least 10 characters.');
-  if ($id === $uid && $role !== 'admin') go('a=users', 'You cannot remove your own admin role.');
-  $limRaw = trim($_POST['ai_limit'] ?? ''); $lim = $limRaw === '' ? -1 : max(0, round((float)$limRaw, 2)); $per = ($_POST['ai_period'] ?? '') === 'total' ? 'total' : 'month';
+  if ($id === $uid && !in_array($role, ['admin', 'superadmin'], true)) go('a=users', 'You cannot remove your own admin role.');
+  if ($SUPER) { $limRaw = trim($_POST['ai_limit'] ?? ''); $lim = $limRaw === '' ? -1 : max(0, round((float)$limRaw, 2)); $per = ($_POST['ai_period'] ?? '') === 'total' ? 'total' : 'month'; }
+  else { $lim = $cur ? (float)$cur['ai_limit'] : 0.0; $per = $cur['ai_period'] ?? 'month'; } // only the super admin hands out AI credit; new users start with $0
   try {
     if ($id) {
       db()->prepare('UPDATE users SET username=?, name=?, email=?, role=?, ai_limit=?, ai_period=? WHERE id=?')->execute([$un, trim($_POST['name'] ?? ''), trim($_POST['email'] ?? ''), $role, $lim, $per, $id]);
@@ -164,6 +189,7 @@ if ($a === 'user-save' && $post) {
 }
 if ($a === 'user-del' && $post) {
   check_csrf(); $id = (int)($_POST['id'] ?? 0); if ($id === $uid) go('a=users', 'You cannot delete yourself.');
+  if (db()->query('SELECT role FROM users WHERE id=' . $id)->fetchColumn() === 'superadmin') go('a=users', 'The super admin account cannot be deleted.');
   db()->prepare('UPDATE posts SET author_id=? WHERE author_id=?')->execute([$uid, $id]); db()->prepare('DELETE FROM users WHERE id=?')->execute([$id]); go('a=users', 'User deleted. Their posts were moved to you.');
 }
 if ($a === 'ai-gen' && $post) {
@@ -234,6 +260,7 @@ if ($a === 'dashboard') {
     'Add your author photo & bio (Profile)' => (bool)$me['avatar'], 'Publish your first post' => (bool)$glance[0][1]];
   $done = count(array_filter($todo)); $colors = ['violet', 'blue', 'amber', 'rose', 'green', 'indigo', 'amber']; ?>
   <div class="page-head"><div><h1>Dashboard</h1><p>Welcome back, <?= e($me['name'] ?: $me['username']) ?> 👋 Here’s what’s happening with your site.</p></div><span class="date-chip"><?= tf_icon('calendar', 16) . date('M j, Y') ?></span></div>
+  <?php [$bl, $bs, $br, $bp] = ai_budget($uid); if (!$SUPER): ?><a class="budget big" href="?a=usage"><span>Your AI credit</span><?php if ($bl < 0): ?><b>Unlimited</b><small>spent $<?= number_format($bs, 2) ?></small><?php else: $pc = $bl > 0 ? min(100, round($bs / $bl * 100)) : 100; ?><b>$<?= number_format($br, 2) ?> left of $<?= number_format($bl, 2) ?></b><small>spent $<?= number_format($bs, 2) ?><?= $bp === 'month' ? ' this month' : '' ?></small><span class="bar-sm wide"><i class="<?= $pc >= 90 ? 'red' : '' ?>" style="width:<?= $pc ?>%"></i></span><?php endif; ?></a><?php endif; ?>
   <div class="stats"><?php foreach ($glance as $i => [$ic, $n, $l, $u]): ?><a class="stat <?= $colors[$i] ?>" href="<?= $u ?>"><span class="st-ic"><?= tf_icon($ic, 22) ?></span><span><b><?= number_format($n) ?></b><small><?= $l ?></small></span></a><?php endforeach; ?></div>
   <div class="dash">
     <div class="card"><div class="card-h"><?= tf_icon('doc', 22) ?><div><h2>Quick Draft</h2></div></div>
@@ -379,6 +406,7 @@ if ($a === 'dashboard') {
       ['seo_google_verify', 'Google Search Console verification code'], ['seo_bing_verify', 'Bing verification code'],
       ['robots_extra', 'Extra robots.txt lines', 'code'], ['head_code', 'Code in <head> (AdSense, pixels…)', 'code'], ['footer_code', 'Code before </body>', 'code'], ['seo_noindex_site', 'Hide whole site from Google (staging only!)', 'check']],
   ];
+  if (!$SUPER) unset($tabs['AI & Tracking']);
   $tab = isset($tabs[$_GET['tab'] ?? '']) ? $_GET['tab'] : 'General'; ?>
   <h1 class="wp-heading">Settings</h1>
   <nav class="tabs"><?php foreach ($tabs as $t => $_): ?><a class="<?= $t === $tab ? 'on' : '' ?>" href="?a=settings&tab=<?= urlencode($t) ?>"><?= e($t) ?></a><?php endforeach; ?></nav>
@@ -433,20 +461,25 @@ if ($a === 'dashboard') {
 <?php } elseif ($a === 'usage') {
   $range = in_array($_GET['r'] ?? '', ['7', '30', '90', 'all'], true) ? $_GET['r'] : '30';
   $where = $range === 'all' ? '1' : "u.created_at >= datetime('now','localtime','-$range days')";
+  if (!$SUPER) $where .= ' AND u.user_id=' . (int)$uid;
   $sum = fn($w) => db()->query("SELECT COUNT(*) n, COALESCE(SUM(input_tokens),0) i, COALESCE(SUM(output_tokens),0) o, COALESCE(SUM(cost),0) c FROM ai_usage u WHERE $w")->fetch();
-  $today = $sum("date(u.created_at) = date('now','localtime')"); $month = $sum("strftime('%Y-%m', u.created_at) = strftime('%Y-%m','now','localtime')"); $all = $sum('1'); $rng = $sum($where);
-  $byUser = db()->query("SELECT COALESCE(us.name, us.username, 'deleted user') who, COUNT(*) n, SUM(u.input_tokens + u.output_tokens) t, SUM(u.cost) c FROM ai_usage u LEFT JOIN users us ON us.id=u.user_id WHERE $where GROUP BY u.user_id ORDER BY c DESC")->fetchAll();
+  $mine = $SUPER ? '' : ' AND u.user_id=' . (int)$uid;
+  $today = $sum("date(u.created_at) = date('now','localtime')" . $mine); $month = $sum("strftime('%Y-%m', u.created_at) = strftime('%Y-%m','now','localtime')" . $mine); $all = $sum('1' . $mine); $rng = $sum($where);
+  $byUser = !$SUPER ? [] : db()->query("SELECT COALESCE(us.name, us.username, 'deleted user') who, COUNT(*) n, SUM(u.input_tokens + u.output_tokens) t, SUM(u.cost) c FROM ai_usage u LEFT JOIN users us ON us.id=u.user_id WHERE $where GROUP BY u.user_id ORDER BY c DESC")->fetchAll();
   $byAct = db()->query("SELECT u.action, u.model, COUNT(*) n, AVG(u.input_tokens) ai, AVG(u.output_tokens) ao, AVG(u.cost) ac, SUM(u.cost) c FROM ai_usage u WHERE $where GROUP BY u.action, u.model ORDER BY c DESC")->fetchAll();
-  $recent = db()->query("SELECT u.*, COALESCE(us.name, us.username) who, p.title FROM ai_usage u LEFT JOIN users us ON us.id=u.user_id LEFT JOIN posts p ON p.id=u.post_id ORDER BY u.id DESC LIMIT 50")->fetchAll();
+  $recent = db()->query("SELECT u.*, COALESCE(us.name, us.username) who, p.title FROM ai_usage u LEFT JOIN users us ON us.id=u.user_id LEFT JOIN posts p ON p.id=u.post_id" . ($SUPER ? '' : ' WHERE u.user_id=' . (int)$uid) . " ORDER BY u.id DESC LIMIT 50")->fetchAll();
   $labels = ['write' => 'AI Writer', 'audit' => 'SEO Audit', 'fix' => 'SEO Fix', 'ctr' => 'Title rewrite', 'cluster' => 'Topic cluster', 'links' => 'Internal links', 'community' => 'Community', 'ai' => 'Other']; $m = fn($v) => '$' . number_format($v, $v < 1 ? 3 : 2); $k = fn($v) => $v >= 1e6 ? round($v / 1e6, 2) . 'M' : ($v >= 1e3 ? round($v / 1e3, 1) . 'K' : (string)(int)$v); ?>
-  <div class="page-head"><div><h1>AI Usage</h1><p>Tokens and cost of every AI request — visible to administrators only. Costs are estimated from list prices; your Anthropic Console shows the exact bill.</p></div>
+  <div class="page-head"><div><h1><?= $SUPER ? 'AI Usage' : 'My AI Credit' ?></h1><p><?= $SUPER ? 'Tokens and cost of every AI request by every user. Costs are estimated from list prices; your Anthropic Console shows the exact bill.' : 'Your AI credit and what you have spent.' ?></p></div>
     <nav class="subsubsub"><?php foreach (['7' => '7 days', '30' => '30 days', '90' => '90 days', 'all' => 'All time'] as $rv => $rl): ?><a class="<?= $range === $rv ? 'current' : '' ?>" href="?a=usage&r=<?= $rv ?>"><?= $rl ?></a><?php endforeach; ?></nav></div>
   <div class="stats"><?php foreach ([['Today', $today, 'violet'], ['This month', $month, 'blue'], [$range === 'all' ? 'All time' : "Last $range days", $rng, 'green'], ['All time', $all, 'amber']] as [$lbl, $r, $col]): ?>
     <div class="stat <?= $col ?>"><span class="st-ic"><?= tf_icon('chart', 22) ?></span><span><b><?= $m($r['c']) ?></b><small><?= $lbl ?> · <?= (int)$r['n'] ?> requests · <?= $k($r['i'] + $r['o']) ?> tokens</small></span></div><?php endforeach; ?></div>
-  <div class="dash two">
-    <div class="card"><div class="card-h"><?= tf_icon('users', 22) ?><div><h2>By user</h2></div></div>
+  <?php if (!$SUPER): [$bl, $bs, $br, $bp] = ai_budget($uid); ?>
+  <div class="budget big"><span>Your AI credit<?= $bp === 'month' ? ' (resets monthly)' : '' ?></span><?php if ($bl < 0): ?><b>Unlimited</b><small>spent $<?= number_format($bs, 2) ?></small><?php else: $pc = $bl > 0 ? min(100, round($bs / $bl * 100)) : 100; ?><b>$<?= number_format($bl, 2) ?> given · $<?= number_format($bs, 2) ?> spent · $<?= number_format($br, 2) ?> left</b><small>≈ <?= $br > 0 ? floor($br / max(0.01, ai_estimate('write'))) : 0 ?> more AI articles · only the super admin can add credit</small><span class="bar-sm wide"><i class="<?= $pc >= 90 ? 'red' : '' ?>" style="width:<?= $pc ?>%"></i></span><?php endif; ?></div>
+  <?php endif; ?>
+  <div class="dash <?= $SUPER ? 'two' : 'eq' ?>">
+    <?php if ($SUPER): ?><div class="card"><div class="card-h"><?= tf_icon('users', 22) ?><div><h2>By user</h2></div></div>
       <table class="wp-list-table"><thead><tr><th>User</th><th class="num">Requests</th><th class="num">Tokens</th><th class="num">Cost</th></tr></thead><tbody>
-      <?php foreach ($byUser as $r): ?><tr><td><?= e($r['who']) ?></td><td class="num"><?= $r['n'] ?></td><td class="num"><?= $k($r['t']) ?></td><td class="num"><b><?= $m($r['c']) ?></b></td></tr><?php endforeach; if (!$byUser) echo '<tr><td colspan="4">No AI usage yet.</td></tr>'; ?></tbody></table></div>
+      <?php foreach ($byUser as $r): ?><tr><td><?= e($r['who']) ?></td><td class="num"><?= $r['n'] ?></td><td class="num"><?= $k($r['t']) ?></td><td class="num"><b><?= $m($r['c']) ?></b></td></tr><?php endforeach; if (!$byUser) echo '<tr><td colspan="4">No AI usage yet.</td></tr>'; ?></tbody></table></div><?php endif; ?>
     <div class="card"><div class="card-h"><?= tf_icon('bulb', 22) ?><div><h2>By feature & model</h2><small>Average per request helps you plan your budget</small></div></div>
       <table class="wp-list-table"><thead><tr><th>Feature</th><th>Model</th><th class="num">Requests</th><th class="num">Avg tokens (in / out)</th><th class="num">Avg cost</th><th class="num">Total</th></tr></thead><tbody>
       <?php foreach ($byAct as $r): ?><tr><td><?= e($labels[$r['action']] ?? $r['action']) ?></td><td><small><?= e($r['model']) ?></small></td><td class="num"><?= $r['n'] ?></td><td class="num"><?= $k($r['ai']) ?> / <?= $k($r['ao']) ?></td><td class="num"><?= $m($r['ac']) ?></td><td class="num"><b><?= $m($r['c']) ?></b></td></tr><?php endforeach; if (!$byAct) echo '<tr><td colspan="6">No AI usage yet.</td></tr>'; ?></tbody></table>
@@ -464,21 +497,22 @@ if ($a === 'dashboard') {
   <div class="cols"><div><table class="wp-list-table"><thead><tr><th class="col-title">Username</th><th>Name</th><th>Email</th><th>Role</th><th class="num">AI budget</th><th class="num">Used</th><th class="num">Posts</th></tr></thead><tbody>
     <?php foreach (db()->query('SELECT u.*, (SELECT COUNT(*) FROM posts p WHERE p.author_id=u.id) n FROM users u ORDER BY u.id') as $r): ?><tr>
       <td class="col-title"><strong><a class="row-title" href="?a=users&id=<?= $r['id'] ?>"><?= e($r['username']) ?></a><?= $r['id'] == $uid ? ' <span class="post-state">— You</span>' : '' ?></strong>
-        <div class="row-actions"><a href="?a=users&id=<?= $r['id'] ?>">Edit</a><?php if ($r['id'] != $uid): ?> | <form method="post" action="?a=user-del" onsubmit="return confirm('Delete this user? Their posts move to you.')"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $r['id'] ?>"><button class="link trash">Delete</button></form><?php endif; ?></div></td>
-      <td><?= e($r['name']) ?></td><td><?= e($r['email']) ?></td><td><span class="pill"><?= e(ucfirst($r['role'] ?: 'admin')) ?></span></td><?php [$bl, $bs, $br, $bp] = ai_budget((int)$r['id']); ?>
+        <div class="row-actions"><?php if ($SUPER || $r['role'] !== 'superadmin'): ?><a href="?a=users&id=<?= $r['id'] ?>">Edit</a><?php endif; ?><?php if ($SUPER && $r['id'] != $uid): ?> | <form method="post" action="?a=impersonate"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $r['id'] ?>"><button class="link">Login as</button></form><?php endif; ?><?php if ($r['id'] != $uid && $r['role'] !== 'superadmin'): ?> | <form method="post" action="?a=user-del" onsubmit="return confirm('Delete this user? Their posts move to you.')"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $r['id'] ?>"><button class="link trash">Delete</button></form><?php endif; ?></div></td>
+      <td><?= e($r['name']) ?></td><td><?= e($r['email']) ?></td><td><span class="pill <?= $r['role'] === 'superadmin' ? 'super' : '' ?>"><?= e(['superadmin' => 'Super Admin', 'admin' => 'Admin', 'editor' => 'Editor'][$r['role']] ?? 'Admin') ?></span></td><?php [$bl, $bs, $br, $bp] = ai_budget((int)$r['id']); ?>
       <td class="num"><?= $bl < 0 ? '<span class="muted">Unlimited</span>' : '$' . number_format($bl, 2) . '<br><small class="muted">' . ($bp === 'month' ? 'per month' : 'one-time') . '</small>' ?></td>
       <td class="num"><b>$<?= number_format($bs, 2) ?></b><?php if ($bl > 0): $pc = min(100, round($bs / $bl * 100)); ?><span class="bar-sm"><i class="<?= $pc >= 90 ? 'red' : '' ?>" style="width:<?= $pc ?>%"></i></span><?php endif; ?></td><td class="num"><?= $r['n'] ?></td></tr><?php endforeach; ?>
   </tbody></table>
   <?php $cap = (float)s('ai_total_budget'); $alloc = (float)db()->query("SELECT COALESCE(SUM(ai_limit),0) FROM users WHERE ai_limit > 0")->fetchColumn(); $unl = (int)db()->query('SELECT COUNT(*) FROM users WHERE ai_limit < 0')->fetchColumn(); ?>
   <div class="alloc"><div><small>Total AI budget</small><b><?= $cap > 0 ? '$' . number_format($cap, 2) . '/mo' : 'Not set' ?></b></div><div><small>Allocated to users</small><b>$<?= number_format($alloc, 2) ?></b></div><div><small>Unallocated</small><b class="<?= $cap > 0 && $alloc > $cap ? 'bad-t' : '' ?>"><?= $cap > 0 ? '$' . number_format($cap - $alloc, 2) : '—' ?></b></div><div><small>Unlimited users</small><b><?= $unl ?></b></div></div>
   <?php if ($cap <= 0): ?><p class="muted">Tip: set the total (e.g. $100) in <a href="?a=settings&tab=AI+%26+Tracking">Settings → AI &amp; Tracking</a> to track how much is left to allocate.</p><?php elseif ($alloc > $cap): ?><p class="bad-t">You have allocated more than the total budget.</p><?php endif; ?>
-  <p class="muted"><b>Administrator</b>: everything. <b>Editor</b>: posts, pages, categories, AI Writer and own profile — no settings, users, subscribers or redirects.</p></div>
+  <p class="muted"><b>Super Admin</b>: everything, including AI credit, AI settings, everyone's usage and “Login as”. <b>Admin</b>: users, settings and content — sees only their own AI credit. <b>Editor</b>: posts, pages, categories, AI Writer and own profile — no settings, users, subscribers or redirects.</p></div>
   <form method="post" action="?a=user-save" class="box"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $u['id'] ?>"><h3><?= $edit ? 'Edit user' : 'Add New User' ?></h3>
     <?= field('username', 'Username', 'text', $u['username']) ?><?= field('name', 'Display name', 'text', $u['name']) ?><?= field('email', 'Email', 'email', $u['email']) ?>
-    <label>Role<select name="role"><option value="editor">Editor</option><option value="admin" <?= $u['role'] === 'admin' ? 'selected' : '' ?>>Administrator</option></select></label>
-    <?php $ul = $edit ? (float)$u['ai_limit'] : 10; ?>
+    <?php if (($u['role'] ?? '') === 'superadmin'): ?><label>Role</label><p><span class="pill super">Super Admin</span></p><?php else: ?><label>Role<select name="role"><option value="editor">Editor</option><option value="admin" <?= $u['role'] === 'admin' ? 'selected' : '' ?>>Admin</option></select></label><?php endif; ?>
+    <?php $ul = $edit ? (float)$u['ai_limit'] : 10; if ($SUPER): ?>
     <div class="g2"><?= field('ai_limit', 'AI budget ($)', 'number', $ul < 0 ? '' : (string)$ul, 'blank = unlimited, 0 = no AI') ?>
       <label>Resets<select name="ai_period"><option value="month">Every month</option><option value="total" <?= ($u['ai_period'] ?? '') === 'total' ? 'selected' : '' ?>>Never (one-time)</option></select></label></div>
+    <?php else: ?><p class="muted">AI credit: <?php if ($edit): [$bl0] = ai_budget((int)$u['id']); echo $bl0 < 0 ? 'Unlimited' : '$' . number_format($bl0, 2); else: echo '$0 (the super admin can add credit)'; endif; ?></p><?php endif; ?>
     <?php if ($edit): [$bl, $bs] = ai_budget((int)$u['id']); ?><p class="muted">Used so far: <b>$<?= number_format($bs, 2) ?></b><?= $bl >= 0 ? ' of $' . number_format($bl, 2) : '' ?> · about $0.10–0.20 per AI article</p><?php endif; ?>
     <?= field('password', $edit ? 'New password (leave blank to keep)' : 'Password (min 10)', 'password') ?>
     <button class="button button-primary block" style="margin-top:16px"><?= $edit ? 'Update User' : 'Add New User' ?></button><?php if ($edit): ?><p><a href="?a=users">+ Add new instead</a></p><?php endif; ?></form></div>
@@ -486,7 +520,7 @@ if ($a === 'dashboard') {
   <div class="page-head"><div><h1>AI Writer</h1><p>Give a title and your affiliate link — a full, SEO-ready article is written and the affiliate link is added automatically.</p></div></div>
   <div class="budget"><span>Your AI budget<?= $bp === 'month' ? ' this month' : '' ?></span><?php if ($bl < 0): ?><b>Unlimited</b><small>used $<?= number_format($bs, 2) ?></small><?php else: $pc = $bl > 0 ? min(100, round($bs / $bl * 100)) : 100; ?><b>$<?= number_format($br, 2) ?> left</b><small>$<?= number_format($bs, 2) ?> of $<?= number_format($bl, 2) ?> used · ≈ <?= $br > 0 ? floor($br / max(0.01, ai_estimate('write'))) : 0 ?> articles</small><span class="bar-sm wide"><i class="<?= $pc >= 90 ? 'red' : '' ?>" style="width:<?= $pc ?>%"></i></span><?php endif; ?></div>
   <?php if ($bl >= 0 && $br < ai_estimate('write')): ?><div class="notice" style="border-left-color:#e5484d">Not enough AI budget left for a new article (about $<?= number_format(ai_estimate('write'), 2) ?> needed). Ask an administrator to increase it.</div><?php endif; ?>
-  <?php if (s('ai_api_key') === ''): ?><div class="notice" style="border-left-color:#f59e0b">Add your Claude API key first: <?= $ROLE === 'admin' ? '<a href="?a=settings&tab=AI+%26+Tracking">Settings → AI &amp; Tracking</a>' : 'ask an administrator to add it in Settings → AI &amp; Tracking' ?>.</div><?php endif; ?>
+  <?php if (s('ai_api_key') === ''): ?><div class="notice" style="border-left-color:#f59e0b">Add your Claude API key first: <?= $SUPER ? '<a href="?a=settings&tab=AI+%26+Tracking">Settings → AI &amp; Tracking</a>' : 'ask an administrator to add it in Settings → AI &amp; Tracking' ?>.</div><?php endif; ?>
   <div class="cols"><form method="post" action="?a=ai-gen" class="card" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Writing… this takes about a minute';"><?= csrf_field() ?>
     <?= field('keyword', 'Focus keyword *', 'text', $f['keyword'] ?? '', 'e.g. best prepaid sim for international calls') ?>
     <?= field('title', 'Title (optional)', 'text', $f['title'] ?? '', 'leave blank and AI writes an SEO title') ?>
@@ -519,12 +553,13 @@ echo '</main></div><script>window.CSRF=' . json_encode(csrf()) . ';</script></bo
 
 /* ---------- view helpers ---------- */
 function admin_head(string $a, string $flash): void {
-  global $ROLE; $nav = [['dashboard', 'home', 'Dashboard'], ['posts', 'doc', 'Posts'], ['ai', 'bulb', 'AI Writer'], ['audit', 'chart', 'SEO Audit'], ['agents', 'trophy', 'SEO Agents'], ['pages', 'book', 'Pages'], ['cats', 'grid', 'Categories'], ['subs', 'mail', 'Subscribers'], '-',
+  global $ROLE, $SUPER, $ISADMIN, $IMPERSONATOR; $nav = [['dashboard', 'home', 'Dashboard'], ['posts', 'doc', 'Posts'], ['ai', 'bulb', 'AI Writer'], ['audit', 'chart', 'SEO Audit'], ['agents', 'trophy', 'SEO Agents'], ['pages', 'book', 'Pages'], ['cats', 'grid', 'Categories'], ['subs', 'mail', 'Subscribers'], '-',
     ['usage', 'chart', 'AI Usage'], ['users', 'users', 'Users'], ['settings', 'gear', 'Settings'], ['redirects', 'arrow', 'Redirects'], ['profile', 'user', 'Profile']];
-  if ($ROLE !== 'admin') $nav = array_values(array_filter($nav, fn($n) => $n === '-' || !in_array($n[0], ['subs', 'users', 'settings', 'redirects', 'usage'], true)));
+  if (!$ISADMIN) $nav = array_values(array_filter($nav, fn($n) => $n === '-' || !in_array($n[0], ['subs', 'users', 'settings', 'redirects'], true)));
+  foreach ($nav as &$n) if (is_array($n) && $n[0] === 'usage' && !$SUPER) $n[2] = 'My AI Credit'; unset($n);
   $cur = $a === 'edit' ? ((($_GET['type'] ?? '') === 'page' || (isset($_GET['id']) && db()->query('SELECT type FROM posts WHERE id=' . (int)$_GET['id'])->fetchColumn() === 'page')) ? 'pages' : 'posts') : ($a === 'quickdraft' ? 'dashboard' : $a);
   $me = db()->query('SELECT name, username, avatar FROM users WHERE id=' . (int)$_SESSION['uid'])->fetch(); $nm = $me['name'] ?: $me['username'];
-  $titles = ['dashboard' => 'Dashboard', 'posts' => 'Posts', 'pages' => 'Pages', 'cats' => 'Categories', 'subs' => 'Subscribers', 'settings' => 'Settings', 'redirects' => 'Redirects', 'profile' => 'Profile', 'users' => 'Users', 'ai' => 'AI Writer', 'audit' => 'SEO Audit', 'usage' => 'AI Usage', 'agents' => 'SEO Agents']; ?>
+  $titles = ['dashboard' => 'Dashboard', 'posts' => 'Posts', 'pages' => 'Pages', 'cats' => 'Categories', 'subs' => 'Subscribers', 'settings' => 'Settings', 'redirects' => 'Redirects', 'profile' => 'Profile', 'users' => 'Users', 'ai' => 'AI Writer', 'audit' => 'SEO Audit', 'usage' => $SUPER ? 'AI Usage' : 'My AI Credit', 'agents' => 'SEO Agents']; ?>
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title><?= e($titles[$cur] ?? 'Admin') ?> · <?= e(s('site_name')) ?> CMS</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"><link rel="stylesheet" href="/admin/admin.css?v=7"></head><body class="cms">
 <aside id="sidebar">
@@ -538,9 +573,10 @@ function admin_head(string $a, string $flash): void {
     <button class="tb-btn" onclick="document.body.classList.toggle('sb-open')" aria-label="Menu"><?= tf_icon('menu', 22) ?></button>
     <form class="tb-search" action="/admin/"><input type="hidden" name="a" value="posts"><?= tf_icon('search', 18) ?><input type="search" name="q" placeholder="Search posts, pages or categories…" aria-label="Search"></form>
     <a class="tb-btn bell" href="?a=subs" aria-label="Subscribers"><?= tf_icon('mail', 20) ?><?php if ((int)db()->query("SELECT COUNT(*) FROM subscribers WHERE created_at >= datetime('now','-7 days')")->fetchColumn()): ?><i></i><?php endif; ?></a>
-    <details class="tb-user"><summary><?= $me['avatar'] ? '<img src="' . e($me['avatar']) . '" alt="">' : '<span class="av">' . e(strtoupper(mb_substr($nm, 0, 1))) . '</span>' ?><span class="who"><b><?= e($nm) ?></b><small><?= $ROLE === 'admin' ? 'Administrator' : 'Editor' ?></small></span><?= tf_icon('chev-d', 16) ?></summary>
-      <div class="menu"><a href="?a=profile">Profile</a><?php if ($ROLE === 'admin'): ?><a href="?a=settings">Settings</a><a href="?a=users">Users</a><?php endif; ?><a href="/" target="_blank">Visit Site</a><a href="?a=logout" class="danger">Log Out</a></div></details>
+    <details class="tb-user"><summary><?= $me['avatar'] ? '<img src="' . e($me['avatar']) . '" alt="">' : '<span class="av">' . e(strtoupper(mb_substr($nm, 0, 1))) . '</span>' ?><span class="who"><b><?= e($nm) ?></b><small><?= ['superadmin' => 'Super Admin', 'admin' => 'Admin', 'editor' => 'Editor'][$ROLE] ?? 'Admin' ?></small></span><?= tf_icon('chev-d', 16) ?></summary>
+      <div class="menu"><a href="?a=profile">Profile</a><?php if ($ISADMIN): ?><a href="?a=settings">Settings</a><a href="?a=users">Users</a><?php endif; ?><a href="/" target="_blank">Visit Site</a><a href="?a=logout" class="danger">Log Out</a></div></details>
   </header>
+  <?php if ($IMPERSONATOR): ?><div class="imp-bar">👁 You are logged in as <b><?= e($nm) ?></b> (<?= e(['superadmin' => 'Super Admin', 'admin' => 'Admin', 'editor' => 'Editor'][$ROLE] ?? '') ?>). AI used now is charged to this user. <a href="?a=unimpersonate">↩ Back to my account</a></div><?php endif; ?>
   <main id="content"><?php if ($flash): ?><div class="notice"><?= $flash ?></div><?php endif;
 }
 function auth_page(string $title, string $btn, string $err): void { ?>

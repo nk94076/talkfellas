@@ -11,7 +11,7 @@ function usage_mark(): int { return (int)db()->query('SELECT COALESCE(MAX(id),0)
 /* ---------------- actions ---------------- */
 if ($post && str_starts_with($a, 'ag-')) { check_csrf(); @set_time_limit(600); }
 if ($a === 'ag-gsc-sync' && $post) {
-  if ($ROLE !== 'admin') go('a=agents', 'Only administrators can sync Search Console.');
+  if (!in_array($ROLE, ['admin', 'superadmin'], true)) go('a=agents', 'Only administrators can sync Search Console.');
   [$ok, $msg] = gsc_sync(); go('a=agents&tab=gsc', ($ok ? 'Search Console synced ✓ ' : '<b>Sync failed:</b> ') . e($msg));
 }
 if ($a === 'ag-gsc-boost' && $post) { // striking distance / decay → AI update targeting real queries
@@ -92,8 +92,8 @@ function agents_view(): void {
 <?php if ($tab === 'gsc'):
   $synced = s('gsc_synced_at'); $connected = s('gsc_sa') !== ''; ?>
   <div class="card"><div class="card-h"><?= tf_icon('chart', 22) ?><div><h2>Google Search Console</h2><small><?= $synced ? 'Last synced ' . e(nice_date($synced, 'M j, g:i a')) . ' · last 28 days vs previous 28' : 'Not synced yet' ?></small></div>
-    <?php if ($ROLE === 'admin'): ?><?php if ($connected): ?><form method="post" action="?a=ag-gsc-sync" style="margin-left:auto" <?= $busy ?>><?= csrf_field() ?><button class="button button-primary">↻ Sync Search Console</button></form><?php else: ?><a class="button button-primary" style="margin-left:auto" href="?a=settings&tab=Search+Console+%26+Indexing">Connect Search Console</a><?php endif; endif; ?></div>
-    <?php if (!$synced): ?><p class="muted">Connect Search Console to see which keywords you almost rank for, which pages lose clicks, and where two posts compete. <?= $ROLE === 'admin' ? 'Steps are in Settings → Search Console & Indexing.' : 'Ask an administrator to connect it.' ?></p><?php endif; ?></div>
+    <?php if (in_array($ROLE, ['admin', 'superadmin'], true)): ?><?php if ($connected): ?><form method="post" action="?a=ag-gsc-sync" style="margin-left:auto" <?= $busy ?>><?= csrf_field() ?><button class="button button-primary">↻ Sync Search Console</button></form><?php else: ?><a class="button button-primary" style="margin-left:auto" href="?a=settings&tab=Search+Console+%26+Indexing">Connect Search Console</a><?php endif; endif; ?></div>
+    <?php if (!$synced): ?><p class="muted">Connect Search Console to see which keywords you almost rank for, which pages lose clicks, and where two posts compete. <?= in_array($ROLE, ['admin', 'superadmin'], true) ? 'Steps are in Settings → Search Console & Indexing.' : 'Ask an administrator to connect it.' ?></p><?php endif; ?></div>
   <?php if ($synced): $strike = gsc_striking(); $low = gsc_low_ctr(); $can = gsc_cannibal(); $decay = gsc_decay();
     $byPage = []; foreach ($strike as $r) $byPage[$r['page']][] = $r; ?>
   <div class="card"><div class="card-h"><?= tf_icon('trophy', 22) ?><div><h2>Striking distance — almost on page 1</h2><small>Queries where you rank 8–20. A focused update can move them to page one.</small></div></div>
