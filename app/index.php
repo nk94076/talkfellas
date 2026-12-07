@@ -291,7 +291,7 @@ if (preg_match('#^[a-z0-9-]+$#', $path)) {
       <?= meta($p, true) ?><?php if ($p['updated_at'] > $p['published_at'] && substr($p['updated_at'], 0, 10) !== substr($p['published_at'], 0, 10)): ?><div class="meta"><span>Updated <?= e(nice_date($p['updated_at'])) ?></span></div><?php endif; ?>
       <?php if ($p['image']): ?><figure class="article-img"><img src="<?= e($p['image']) ?>" alt="<?= e($p['image_alt'] ?: $p['title']) ?>" fetchpriority="high"></figure><?php endif; ?>
       <?php if ($products && s('disclosure')): ?><div class="disclosure"><?= tf_icon('shield', 16) . e(s('disclosure')) ?></div><?php endif; ?>
-      <?php if (count($toc) >= 3): ?><details class="toc" open><summary>Table of Contents</summary><ol><?php foreach ($toc as [$h, $t, $id]): ?><li class="<?= $h ?>"><a href="#<?= e($id) ?>"><?= e($t) ?></a></li><?php endforeach; ?></ol></details><?php endif; ?>
+      <?php if (count($toc) >= 3): ?><details class="toc" open><summary>Table of Contents</summary><ul class="toc-list"><?php $n2 = 0; $n3 = 0; foreach ($toc as [$h, $t, $id]): if ($h === 'h2') { $n2++; $n3 = 0; $num = $n2 . '.'; } else { $n3++; $num = ($n2 ?: 1) . '.' . $n3; } ?><li class="<?= $h ?>"><a href="#<?= e($id) ?>"><span class="toc-n"><?= $num ?></span><?= e($t) ?></a></li><?php endforeach; ?></ul></details><?php endif; ?>
       <?php if ($intro): ?><div class="entry"><?= $intro ?></div><?php endif; ?>
       <?php if ($products): ?>
         <div class="quick"><h2>Our Top Picks at a Glance</h2><?php foreach ($products as $x): ?>

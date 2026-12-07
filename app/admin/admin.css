@@ -106,7 +106,7 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;margin:0;accent-color:v
 .auth-box{background:#fff;border-radius:20px;padding:30px;box-shadow:0 20px 60px rgba(0,0,0,.3)}.auth-box h1{font-size:20px;color:var(--ink);margin:0 0 6px}.auth-box .button{margin-top:20px}
 .backto{text-align:center;margin-top:18px}.backto a{color:#c9cde3;text-decoration:none}
 .plain{list-style:none;padding:0;margin:8px 0;line-height:1.6}.plain li{padding:5px 0;color:var(--ink)}
-#main{min-width:0;overflow-x:hidden}.dash>*,.cols>*,.stats>*{min-width:0}@media(max-width:640px){.page-head{flex-direction:column}.tablenav{flex-direction:column;align-items:stretch}.search-box input{width:100%;flex:1}.subsubsub{overflow-x:auto}.prog{min-width:0;width:100%;text-align:left}.card-h{flex-wrap:wrap}.title-input{font-size:20px}}
+#main{min-width:0;overflow-x:clip}.dash>*,.cols>*,.stats>*{min-width:0}@media(max-width:640px){.page-head{flex-direction:column}.tablenav{flex-direction:column;align-items:stretch}.search-box input{width:100%;flex:1}.subsubsub{overflow-x:auto}.prog{min-width:0;width:100%;text-align:left}.card-h{flex-wrap:wrap}.title-input{font-size:20px}}
 /* SEO audit */
 .score{display:inline-grid;place-items:center;min-width:52px;height:52px;padding:0 8px;border-radius:14px;font:800 20px Inter,sans-serif;margin-left:auto}
 .score.sm{min-width:38px;height:28px;font-size:13px;border-radius:8px;margin:0}
@@ -140,3 +140,7 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;margin:0;accent-color:v
 .imp-bar{background:linear-gradient(90deg,#5b3fd6,#8b6cff);color:#fff;padding:10px 32px;font-size:14px}.imp-bar a{color:#fff;font-weight:700;margin-left:10px;text-decoration:underline}
 .pill.super{background:linear-gradient(90deg,#5b3fd6,#8b6cff);color:#fff}
 .budget.big{display:grid;max-width:none;text-decoration:none;margin-bottom:22px}.budget.big b{font-size:22px}
+/* Editor toolbar stays visible while scrolling */
+.ql-toolbar.ql-snow{position:sticky;top:77px;z-index:20;box-shadow:0 4px 10px rgba(30,30,80,.06)}
+@media(max-width:960px){.ql-toolbar.ql-snow{top:63px}}
+.main-col{overflow:visible}
