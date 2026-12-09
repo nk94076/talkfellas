@@ -144,3 +144,4 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;margin:0;accent-color:v
 .ql-toolbar.ql-snow{position:sticky;top:77px;z-index:20;box-shadow:0 4px 10px rgba(30,30,80,.06)}
 @media(max-width:960px){.ql-toolbar.ql-snow{top:63px}}
 .main-col{overflow:visible}
+.ad-row{display:flex;gap:12px;align-items:flex-start}.ad-row img{width:96px;height:54px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}.ad-code{display:grid;place-items:center;width:96px;height:54px;border-radius:8px;background:var(--bg);color:var(--mut);font-family:monospace}

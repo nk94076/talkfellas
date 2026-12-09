@@ -1,6 +1,7 @@
 <?php
 require __DIR__ . '/inc/helpers.php';
 require __DIR__ . '/inc/layout.php';
+require __DIR__ . '/inc/ads.php';
 
 $path = trim(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/');
 $page = max(1, (int)($_GET['page'] ?? 1)); $per = 12;
@@ -8,6 +9,14 @@ $page = max(1, (int)($_GET['page'] ?? 1)); $per = 12;
 // Admin-managed 301 redirects
 $st = db()->prepare('SELECT dest FROM redirects WHERE src=?'); $st->execute(['/' . $path]);
 if ($to = $st->fetchColumn()) { header('Location: ' . $to, true, 301); exit; }
+
+// Ad click: count it, then send the visitor to the advertiser
+if (preg_match('#^go/ad/(\d+)$#', $path, $m)) {
+  ads_schema(); $ad = db()->query('SELECT link FROM ads WHERE id=' . (int)$m[1])->fetch();
+  $to = $ad ? safe_url($ad['link']) : '/';
+  if ($ad && $to !== '#') ad_count((int)$m[1], 'clicks');
+  header('X-Robots-Tag: noindex'); header('Location: ' . ($to === '#' ? '/' : $to), true, 302); exit;
+}
 
 function not_found(): void {
   http_response_code(404); head(['title' => 'Page not found', 'noindex' => true]); ?>
@@ -22,6 +31,7 @@ function listing(string $eyebrow, string $title, string $where, array $args, str
   head($seo); ?>
   <section class="page-head"><div class="container"><span class="eyebrow"><?= e($eyebrow) ?></span><h1><?= e($title) ?></h1><?php if ($desc): ?><div class="desc"><p><?= e($desc) ?></p></div><?php endif; ?><?php if ($eyebrow === 'Search results') search_form(); ?></div></section>
   <div class="container">
+    <?= ad_slot('blog_top') ?>
     <?php if ($total): ?><div class="cards"><?php foreach (posts($where, $args, $per, ($page - 1) * $per) as $p) card($p); ?></div>
       <?php if ($pages > 1): $sep = str_contains($base, '?') ? '&' : '?'; ?><nav class="pagination"><div class="nav-links">
         <?php for ($i = 1; $i <= $pages; $i++) echo $i === $page ? "<span class=\"page-numbers current\">$i</span>" : '<a class="page-numbers" href="' . e($i === 1 ? $base : $base . $sep . 'page=' . $i) . "\">$i</a>"; ?>
@@ -73,6 +83,7 @@ if ($path === '') {
 </nav></section>
 <?php endif; ?>
 
+<?php if ($adh = ad_slot('home_top')): ?><section class="container"><?= $adh ?></section><?php endif; ?>
 <?php $tl = links(s('trending_links')); if (s('show_trending') && $tl): ?>
 <section class="container"><div class="trending">
   <strong><?= tf_icon('bolt', 20) . e(s('trending_title')) ?></strong>
@@ -104,6 +115,7 @@ if ($path === '') {
 </section>
 <?php endif; ?>
 
+<?php if ($adh = ad_slot('home_middle')): ?><section class="container"><?= $adh ?></section><?php endif; ?>
 <?php if (s('show_promo')): ?>
 <section class="container"><div class="promo">
   <div class="promo-copy"><h2><?= e(s('promo_title')) ?></h2><p><?= e(s('promo_text')) ?></p>
@@ -137,6 +149,7 @@ if ($path === '') {
 </div></section>
 <?php endif; ?>
 
+<?php if ($adh = ad_slot('home_bottom')): ?><section class="container"><?= $adh ?></section><?php endif; ?>
 <?php if (s('show_news')): newsletter(); endif; ?>
 
 <?php if (s('show_stats')): ?>
@@ -289,6 +302,7 @@ if (preg_match('#^[a-z0-9-]+$#', $path)) {
       <h1 class="article-title"><?= e($p['title']) ?></h1>
       <?php if ($p['excerpt']): ?><p class="lead"><?= e($p['excerpt']) ?></p><?php endif; ?>
       <?= meta($p, true) ?><?php if ($p['updated_at'] > $p['published_at'] && substr($p['updated_at'], 0, 10) !== substr($p['published_at'], 0, 10)): ?><div class="meta"><span>Updated <?= e(nice_date($p['updated_at'])) ?></span></div><?php endif; ?>
+      <?= ad_slot('post_top') ?>
       <?php if ($p['image']): ?><figure class="article-img"><img src="<?= e($p['image']) ?>" alt="<?= e($p['image_alt'] ?: $p['title']) ?>" fetchpriority="high"></figure><?php endif; ?>
       <?php if ($products && s('disclosure')): ?><div class="disclosure"><?= tf_icon('shield', 16) . e(s('disclosure')) ?></div><?php endif; ?>
       <?php if (count($toc) >= 3): ?><details class="toc" open><summary>Table of Contents</summary><ul class="toc-list"><?php $n2 = 0; $n3 = 0; foreach ($toc as [$h, $t, $id]): if ($h === 'h2') { $n2++; $n3 = 0; $num = $n2 . '.'; } else { $n3++; $num = ($n2 ?: 1) . '.' . $n3; } ?><li class="<?= $h ?>"><a href="#<?= e($id) ?>"><span class="toc-n"><?= $num ?></span><?= e($t) ?></a></li><?php endforeach; ?></ul></details><?php endif; ?>
@@ -306,7 +320,8 @@ if (preg_match('#^[a-z0-9-]+$#', $path)) {
           </div>
         <?php endforeach; ?>
       <?php endif; ?>
-      <?php if ($content): ?><div class="entry<?= $p['numbered'] ? ' numbered' : '' ?>"><?= $content ?></div><?php endif; ?>
+      <?php if ($content): ?><div class="entry<?= $p['numbered'] ? ' numbered' : '' ?>"><?= ad_in_middle($content) ?></div><?php endif; ?>
+      <?= ad_slot('post_bottom') ?>
       <?php if ($p['tags']): ?><div class="post-tags"><?php foreach (array_filter(array_map('trim', explode(',', $p['tags']))) as $t): ?><a href="/tag/<?= e(slugify($t)) ?>">#<?= e($t) ?></a><?php endforeach; ?></div><?php endif; ?>
       <div class="share"><span>Share:</span>
         <a href="https://twitter.com/intent/tweet?url=<?= urlencode($url) ?>&text=<?= urlencode($p['title']) ?>" target="_blank" rel="noopener" aria-label="Share on X"><?= tf_icon('x-social', 16) ?></a>
@@ -318,7 +333,7 @@ if (preg_match('#^[a-z0-9-]+$#', $path)) {
         <div class="author-box"><?= avatar($a['avatar'], 64) ?><div><b><a href="/author/<?= (int)$a['id'] ?>" rel="author"><?= e($a['name'] ?: 'Editorial Team') ?></a></b><p><?= e($a['bio'] ?: 'Writer at ' . s('site_name') . '.') ?></p></div></div>
       <?php endif; ?>
     </article>
-    <aside class="sidebar"><?php popular_box(); ?>
+    <aside class="sidebar"><?= ad_slot('sidebar') ?><?php popular_box(); ?>
       <div class="widget"><h3 class="widget-title">Categories</h3><ul class="cat-list"><?php foreach (categories() as $c) if ($c['n']): ?><li><a href="/category/<?= e($c['slug']) ?>"><?= e($c['name']) ?></a><span><?= $c['n'] ?></span></li><?php endif; ?></ul></div>
     </aside>
   </div>

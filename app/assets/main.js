@@ -28,7 +28,7 @@
 })();
 // Affiliate click tracking → GA4 event + internal counter (skipped for logged-in staff)
 document.addEventListener('click', function (e) {
-  var a = e.target.closest && e.target.closest('a[rel~="sponsored"], a.aff');
+  var a = e.target.closest && e.target.closest('a[rel~="sponsored"]:not(.ad-link), a.aff');
   if (!a || !window.TF || TF.staff) return;
   var label = (a.dataset.aff || a.textContent || '').trim().slice(0, 120);
   if (TF.ga && window.gtag) gtag('event', 'affiliate_click', { link_url: a.href, link_text: label, post_title: TF.title, transport_type: 'beacon' });
@@ -40,3 +40,8 @@ document.addEventListener('click', function (e) {
   function fit() { var t = Math.min(90, window.innerHeight - sb.offsetHeight - 20); sb.style.setProperty('--sb-top', t + 'px'); }
   fit(); window.addEventListener('resize', fit); window.addEventListener('load', fit);
 })();
+// Ad clicks → GA4 event (the server also counts the click on /go/ad/…)
+document.addEventListener('click', function (e) {
+  var a = e.target.closest && e.target.closest('a.ad-link'); if (!a || !window.TF || TF.staff) return;
+  if (TF.ga && window.gtag) gtag('event', 'ad_click', { ad_name: a.dataset.ad || '', link_url: a.href, page_title: TF.title, transport_type: 'beacon' });
+}, true);

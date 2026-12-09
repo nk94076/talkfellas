@@ -173,3 +173,9 @@ h1,h2,h3,h4{font-family:var(--serif);color:var(--ink);line-height:1.18;margin:0;
 /* TOC numbering 1. / 6.1 */
 .toc-list{list-style:none;margin:10px 0 0;padding:0}.toc-list li{padding:3px 0}.toc-list a{display:flex;gap:8px}
 .toc-n{flex:none;min-width:22px;color:var(--mut);font-variant-numeric:tabular-nums}.toc-list li.h3{margin-left:30px;font-size:14.5px}.toc-list li.h3 .toc-n{min-width:30px}
+/* Ads */
+.ad-slot{position:relative;margin:24px 0;text-align:center}.ad-slot img{display:block;width:100%;height:auto;border-radius:14px;margin:0 auto}
+.ad-label{display:block;text-align:left;font:600 10.5px var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin-bottom:4px}
+.ad-link{display:block;border-radius:14px;overflow:hidden;transition:transform .2s}.ad-link:hover{transform:translateY(-2px)}
+.sidebar .ad-slot{margin:0}.entry .ad-slot{margin:32px 0}
+@media(max-width:640px){.only-desktop{display:none}}@media(min-width:641px){.only-mobile{display:none}}

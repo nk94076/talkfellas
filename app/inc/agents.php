@@ -194,3 +194,38 @@ function ai_community(array $p): array {
     'Return ONLY JSON: {"threads": [{"url": "...", "title": "...", "platform": "reddit|quora|other", "why": "short", "reply": "..."}]}';
   return ai_json('You help a blogger take part in online communities honestly and helpfully.', $prompt, 6000, 'medium', 'community', true);
 }
+
+/* ---------- Reference article: fetch a public page safely and extract its outline + text ---------- */
+function public_host(string $host): ?string { // returns a vetted public IP, or null
+  $ips = @gethostbynamel($host) ?: [];
+  if (!$ips) return null;
+  foreach ($ips as $ip) if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) return null;
+  return $ips[0];
+}
+function fetch_reference(string $url): array {
+  for ($hop = 0; $hop < 4; $hop++) {
+    $u = parse_url($url);
+    if (!in_array($u['scheme'] ?? '', ['http', 'https'], true) || empty($u['host']) || (isset($u['port']) && !in_array($u['port'], [80, 443], true))) return [null, 'Use a normal public http(s) link.'];
+    if (!($ip = public_host($u['host']))) return [null, 'That address is not a public website.'];
+    $port = $u['port'] ?? ($u['scheme'] === 'https' ? 443 : 80);
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [CURLOPT_RESOLVE => ["{$u['host']}:$port:$ip"], CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false, CURLOPT_TIMEOUT => 20, CURLOPT_MAXFILESIZE => 3_000_000, CURLOPT_ENCODING => '',
+      CURLOPT_USERAGENT => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36', CURLOPT_HTTPHEADER => ['Accept: text/html']]);
+    $html = curl_exec($ch); $code = curl_getinfo($ch, CURLINFO_HTTP_CODE); $loc = curl_getinfo($ch, CURLINFO_REDIRECT_URL); curl_close($ch);
+    if ($code >= 300 && $code < 400 && $loc) { $url = $loc; continue; }
+    if ($html === false || $code !== 200) return [null, "Could not open the page (HTTP $code)."];
+    break;
+  }
+  if (!isset($html) || !is_string($html)) return [null, 'Too many redirects.'];
+  return parse_reference_html($html, $url);
+}
+function parse_reference_html(string $html, string $url): array {
+  libxml_use_internal_errors(true); $d = new DOMDocument(); $d->loadHTML('<?xml encoding="utf-8"?>' . $html); $x = new DOMXPath($d);
+  foreach ($x->query('//script|//style|//noscript|//nav|//footer|//header|//aside|//form|//iframe|//svg') as $n) $n->parentNode->removeChild($n);
+  $title = trim($x->evaluate('string(//title)')); $desc = trim($x->evaluate('string(//meta[@name="description"]/@content)'));
+  $root = $x->query('//article')->item(0) ?: $x->query('//main')->item(0) ?: $d->getElementsByTagName('body')->item(0);
+  $outline = []; foreach ($x->query('.//h1|.//h2|.//h3', $root) as $h) { $t = trim(preg_replace('/\s+/', ' ', $h->textContent)); if ($t !== '') $outline[] = strtoupper($h->nodeName) . ': ' . $t; }
+  $text = trim(preg_replace('/\s+/', ' ', $root ? $root->textContent : ''));
+  if (str_word_count($text) < 150) return [null, 'The page has too little readable text (it may need JavaScript or block bots).'];
+  return [['url' => $url, 'title' => $title, 'description' => $desc, 'outline' => array_slice($outline, 0, 60), 'text' => mb_substr($text, 0, 15000), 'words' => str_word_count($text)], null];
+}
