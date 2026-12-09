@@ -179,3 +179,4 @@ h1,h2,h3,h4{font-family:var(--serif);color:var(--ink);line-height:1.18;margin:0;
 .ad-link{display:block;border-radius:14px;overflow:hidden;transition:transform .2s}.ad-link:hover{transform:translateY(-2px)}
 .sidebar .ad-slot{margin:0}.entry .ad-slot{margin:32px 0}
 @media(max-width:640px){.only-desktop{display:none}}@media(min-width:641px){.only-mobile{display:none}}
+.ad-slot:not(.ad-sidebar) img{max-height:320px;object-fit:cover}@media(max-width:640px){.ad-slot:not(.ad-sidebar) img{max-height:420px}}
