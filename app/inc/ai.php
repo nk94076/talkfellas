@@ -39,7 +39,7 @@ function ai_total_left(): float { // site-wide monthly cap (0 = none)
   return max(0, $cap - $sp);
 }
 function ai_supports_web(string $model): bool { return (bool)preg_match('/^claude-(opus-5|sonnet-5|fable-5|opus-4-[678])/', $model); }
-function ai_call(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium', string $action = 'ai', bool $web = false): array {
+function ai_call(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium', string $action = 'ai', int|bool $web = false): array { // $web: 1 = web search, 2 = web fetch (flags)
   $uid = (int)($_SESSION['uid'] ?? 0);
   [$lim, $spent, $left, $per] = ai_budget($uid);
   $need = ai_estimate($action);
@@ -50,7 +50,10 @@ function ai_call(string $system, string $prompt, int $maxTokens = 16000, string 
   $model = s('ai_model') ?: 'claude-opus-5-5';
   $messages = [['role' => 'user', 'content' => $prompt]];
   $req = ['model' => $model, 'max_tokens' => $maxTokens, 'system' => $system, 'thinking' => ['type' => 'adaptive'], 'output_config' => ['effort' => $effort]];
-  if ($web && ai_supports_web($model)) $req['tools'] = [['type' => 'web_search_20260209', 'name' => 'web_search', 'max_uses' => 6]];
+  $web = (int)$web; $tools = [];
+  if (($web & 1) && ai_supports_web($model)) $tools[] = ['type' => 'web_search_20260209', 'name' => 'web_search', 'max_uses' => 6];
+  if (($web & 2) && ai_supports_web($model)) $tools[] = ['type' => 'web_fetch_20260209', 'name' => 'web_fetch', 'max_uses' => 3, 'max_content_tokens' => 30000];
+  if ($tools) $req['tools'] = $tools;
   $headers = ['content-type: application/json', 'x-api-key: ' . $key, 'anthropic-version: 2023-06-01'];
   // Server-side fallback if a safety classifier declines (current Opus / Sonnet 5.5 / Fable models)
   if (preg_match('/^claude-(opus-5|sonnet-5-5|fable-5)/', $model)) { $req['fallbacks'] = 'default'; $headers[] = 'anthropic-beta: server-side-fallback-2026-07-01'; }
@@ -74,7 +77,7 @@ function ai_call(string $system, string $prompt, int $maxTokens = 16000, string 
   return [$text, null];
 }
 /** Ask for JSON and decode it. */
-function ai_json(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium', string $action = 'ai', bool $web = false): array {
+function ai_json(string $system, string $prompt, int $maxTokens = 16000, string $effort = 'medium', string $action = 'ai', int|bool $web = false): array {
   [$text, $err] = ai_call($system, $prompt, $maxTokens, $effort, $action, $web);
   if ($err) return [null, $err];
   $text = trim(preg_replace('/^```(?:json)?|```$/m', '', trim($text)));
@@ -149,6 +152,7 @@ function seo_rules(int $words): string {
     "6. Readability: average sentence length under 18 words; paragraphs of 1–3 sentences.\n" .
     "7. Add 2–4 internal links to the related articles listed below using <a href=\"/slug\">natural anchor text</a> — only these URLs, never invent one.\n" .
     "8. excerpt: 1–2 sentences, 120–200 characters.\n" .
+    "8b. Tables: real HTML only — <table><thead><tr><th>…</th></tr></thead><tbody><tr><td>…</td></tr></tbody></table>, 3–5 columns, a header row, no merged cells, no Markdown pipes (|), nothing outside cells.\n" .
     "9. Answer-first for AI search (Google AI Overviews, ChatGPT, Perplexity): the first paragraph under every <h2> is a 40–60 word direct, self-contained answer to that heading, then details follow. Use clear facts, lists and tables that are easy to quote.\n" .
     "10. Helpful content: answer the search intent early, include specifics, steps, pros/cons, a comparison or quick-facts table, an FAQ (4–6 <h3> questions people really ask), and a clear conclusion. Show expertise and honesty; no fake stats, prices or quotes.\n";
 }
@@ -180,7 +184,7 @@ function apply_fix(array $p, array $out): int {
   if ($kw !== '' && !str_contains($slug, slugify($kw)) && $p['status'] !== 'published') {
     $new = slugify($kw); $c = db()->prepare('SELECT COUNT(*) FROM posts WHERE slug=? AND id<>?'); $c->execute([$new, $p['id']]); if (!$c->fetchColumn()) $slug = $new;
   }
-  db()->prepare('UPDATE posts SET intro=?, content=?, meta_title=?, meta_desc=?, excerpt=?, focus_kw=?, slug=?, updated_at=? WHERE id=?')->execute(['', $out['content_html'],
+  db()->prepare('UPDATE posts SET intro=?, content=?, meta_title=?, meta_desc=?, excerpt=?, focus_kw=?, slug=?, updated_at=? WHERE id=?')->execute(['', md_tables_to_html($out['content_html']),
     mb_substr(trim($out['meta_title'] ?? $p['meta_title']), 0, 70), mb_substr(trim($out['meta_description'] ?? $p['meta_desc']), 0, 170), mb_substr(trim($out['excerpt'] ?? $p['excerpt']), 0, 300), $kw, $slug, now(), $p['id']]);
   $st = db()->prepare('SELECT * FROM posts WHERE id=?'); $st->execute([$p['id']]);
   return seo_check($st->fetch())['score'];

@@ -59,5 +59,5 @@ function ads_view(): void {
     <label class="check" style="margin-top:12px"><input type="checkbox" name="active" value="1" <?= $ad['active'] ? 'checked' : '' ?>> Active</label>
     <button class="button button-primary block" style="margin-top:16px"><?= $edit ? 'Update Ad' : 'Add Ad' ?></button><?php if ($edit): ?><p><a href="?a=ads">+ Add new instead</a></p><?php endif; ?>
   </form></div>
-  <script>window.PRODUCTS=null;</script><script src="/admin/editor.js?v=4"></script>
+  <script>window.PRODUCTS=null;</script><script src="/admin/editor.js?v=5"></script>
 <?php }

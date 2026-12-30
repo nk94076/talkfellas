@@ -64,6 +64,15 @@ function links(string $text): array {
 }
 
 /* ---------- Content queries ---------- */
+/* ---------- Multiple categories per post ---------- */
+const CAT_WHERE = '(p.category_id=? OR p.id IN (SELECT post_id FROM post_categories WHERE category_id=?))'; // bind the category id twice
+function post_cat_ids(int $pid): array { $st = db()->prepare('SELECT category_id FROM post_categories WHERE post_id=?'); $st->execute([$pid]); return array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN)); }
+function post_cat_names(int $pid): array { $st = db()->prepare('SELECT c.name FROM post_categories pc JOIN categories c ON c.id=pc.category_id WHERE pc.post_id=? ORDER BY c.sort, c.name'); $st->execute([$pid]); return $st->fetchAll(PDO::FETCH_COLUMN); }
+function post_cats(int $pid): array { $st = db()->prepare('SELECT c.* FROM post_categories pc JOIN categories c ON c.id=pc.category_id WHERE pc.post_id=? ORDER BY c.sort, c.name'); $st->execute([$pid]); return $st->fetchAll(); }
+function set_post_cats(int $pid, array $ids): void {
+  db()->prepare('DELETE FROM post_categories WHERE post_id=?')->execute([$pid]);
+  $ins = db()->prepare('INSERT OR IGNORE INTO post_categories (post_id, category_id) VALUES (?,?)'); foreach ($ids as $c) if ($c > 0) $ins->execute([$pid, $c]);
+}
 const POST_SELECT = "SELECT p.*, c.name cat_name, c.slug cat_slug, u.name author_name, u.avatar author_avatar FROM posts p LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN users u ON u.id=p.author_id";
 function posts(string $where = '1', array $args = [], int $limit = 12, int $offset = 0, string $order = 'p.published_at DESC'): array {
   $st = db()->prepare(POST_SELECT . " WHERE p.status='published' AND p.type='post' AND p.published_at <= ? AND ($where) ORDER BY $order LIMIT $limit OFFSET $offset");
@@ -74,12 +83,12 @@ function count_posts(string $where = '1', array $args = []): int {
 }
 function exclude(array $ids): string { $ids = array_map('intval', $ids) ?: [0]; return 'p.id NOT IN (' . implode(',', $ids) . ')'; }
 function categories(): array {
-  static $c; return $c ??= db()->query("SELECT c.*, (SELECT COUNT(*) FROM posts p WHERE p.category_id=c.id AND p.status='published' AND p.type='post') n FROM categories c ORDER BY sort, name")->fetchAll();
+  static $c; return $c ??= db()->query("SELECT c.*, (SELECT COUNT(*) FROM posts p WHERE p.status='published' AND p.type='post' AND (p.category_id=c.id OR p.id IN (SELECT post_id FROM post_categories WHERE category_id=c.id))) n FROM categories c ORDER BY sort, name")->fetchAll();
 }
 function home_cats(int $limit = 7): array { return array_slice(array_values(array_filter(categories(), fn($c) => $c['show_home'])), 0, $limit); }
 function cat_image(array $c): string {
   if ($c['image']) return $c['image'];
-  $st = db()->prepare("SELECT image FROM posts WHERE category_id=? AND status='published' AND image<>'' ORDER BY published_at DESC LIMIT 1"); $st->execute([$c['id']]);
+  $st = db()->prepare("SELECT image FROM posts p WHERE " . CAT_WHERE . " AND status='published' AND image<>'' ORDER BY published_at DESC LIMIT 1"); $st->execute([$c['id'], $c['id']]);
   return (string)$st->fetchColumn();
 }
 function read_time(array $p): int { return max(1, (int)ceil(str_word_count(strip_tags($p['intro'] . ' ' . $p['content'])) / 220)); }
@@ -122,6 +131,20 @@ function clean_html($html): string {
   $html = preg_replace('#<!--.*?-->#s', '', $html);
   return preg_replace('#(href|src)\s*=\s*(["\'])\s*javascript:[^"\']*\2#i', '$1="#"', $html);
 }
+// Turn Markdown pipe tables (| a | b | + |---|) that AI sometimes writes into real HTML tables
+function md_tables_to_html(string $html): string {
+  $html = preg_replace('#<p>\s*(\|.*?\|)\s*</p>#s', "\n$1\n", $html); // unwrap pipe lines wrapped in <p>
+  $html = preg_replace_callback('#((?:^|\n)[ \t]*\|.+\|[ \t]*(?:\n|<br\s*/?>)[ \t]*\|[ \t:|-]+\|[ \t]*(?:(?:\n|<br\s*/?>)[ \t]*\|.+\|[ \t]*)+)#', function ($m) {
+    $rows = array_values(array_filter(array_map('trim', preg_split('#\n|<br\s*/?>#', trim($m[1]))), fn($r) => $r !== ''));
+    $cells = fn($r) => array_map('trim', explode('|', trim($r, '| ')));
+    $h = '<table><thead><tr>' . implode('', array_map(fn($c) => '<th>' . $c . '</th>', $cells($rows[0]))) . '</tr></thead><tbody>';
+    foreach (array_slice($rows, 2) as $r) $h .= '<tr>' . implode('', array_map(fn($c) => '<td>' . $c . '</td>', $cells($r))) . '</tr>';
+    return "\n" . $h . "</tbody></table>\n";
+  }, $html);
+  return $html;
+}
+// Wrap tables so wide ones scroll on phones instead of breaking the page
+function wrap_tables(string $html): string { return preg_replace('#(<table\b.*?</table>)#is', '<div class="table-wrap">$1</div>', $html); }
 // Add id anchors to H2/H3 and return [html, toc]
 function with_toc(string $html): array {
   $toc = []; $used = [];

@@ -31,6 +31,8 @@ function db(): PDO {
     CREATE TABLE IF NOT EXISTS ai_usage (id INTEGER PRIMARY KEY, user_id INTEGER, action TEXT, post_id INTEGER, model TEXT, input_tokens INTEGER DEFAULT 0,
       output_tokens INTEGER DEFAULT 0, cache_tokens INTEGER DEFAULT 0, cost REAL DEFAULT 0, ok INTEGER DEFAULT 1, created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS ix_ai_usage ON ai_usage(created_at);
+    CREATE TABLE IF NOT EXISTS post_categories (post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE, category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE, PRIMARY KEY (post_id, category_id));
+    CREATE INDEX IF NOT EXISTS ix_pc_cat ON post_categories(category_id);
   ");
   // add columns to older databases
   $add = ['users' => ['role' => "TEXT DEFAULT 'admin'", 'email' => "TEXT DEFAULT ''", 'ai_limit' => 'REAL DEFAULT -1', 'ai_period' => "TEXT DEFAULT 'month'"],
@@ -39,5 +41,7 @@ function db(): PDO {
     $have = array_column($pdo->query("PRAGMA table_info($t)")->fetchAll(), 'name');
     foreach ($cols as $c => $def) if (!in_array($c, $have, true)) $pdo->exec("ALTER TABLE $t ADD COLUMN $c $def");
   }
+  // one-time: copy each post's single category into the multi-category table
+  if (!$pdo->query("SELECT COUNT(*) FROM settings WHERE k='mig_pc'")->fetchColumn()) { $pdo->exec("INSERT OR IGNORE INTO post_categories (post_id, category_id) SELECT id, category_id FROM posts WHERE category_id IS NOT NULL; INSERT OR REPLACE INTO settings (k, v) VALUES ('mig_pc', '1')"); }
   return $pdo;
 }

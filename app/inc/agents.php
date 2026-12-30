@@ -196,32 +196,41 @@ function ai_community(array $p): array {
 }
 
 /* ---------- Reference article: fetch a public page safely and extract its outline + text ---------- */
-function public_host(string $host): ?string { // returns a vetted public IP, or null
-  $ips = @gethostbynamel($host) ?: [];
+function public_host(string $host): ?string { // returns a vetted public IP (v4 or v6), or null
+  $ips = [];
+  foreach ((@dns_get_record($host, DNS_A + DNS_AAAA) ?: []) as $r) $ips[] = $r['ip'] ?? $r['ipv6'] ?? null;
+  if (!$ips) $ips = @gethostbynamel($host) ?: [];
+  $ips = array_values(array_filter($ips));
   if (!$ips) return null;
   foreach ($ips as $ip) if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) return null;
-  return $ips[0];
+  foreach ($ips as $ip) if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) return $ip; // prefer IPv4
+  return '[' . $ips[0] . ']';
 }
 function fetch_reference(string $url): array {
-  for ($hop = 0; $hop < 4; $hop++) {
+  $url = trim($url);
+  for ($hop = 0; $hop < 5; $hop++) {
     $u = parse_url($url);
     if (!in_array($u['scheme'] ?? '', ['http', 'https'], true) || empty($u['host']) || (isset($u['port']) && !in_array($u['port'], [80, 443], true))) return [null, 'Use a normal public http(s) link.'];
-    if (!($ip = public_host($u['host']))) return [null, 'That address is not a public website.'];
+    if (!($ip = public_host($u['host']))) return [null, 'Could not find that website (check the link) or it is not a public site.'];
     $port = $u['port'] ?? ($u['scheme'] === 'https' ? 443 : 80);
     $ch = curl_init($url);
-    curl_setopt_array($ch, [CURLOPT_RESOLVE => ["{$u['host']}:$port:$ip"], CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false, CURLOPT_TIMEOUT => 20, CURLOPT_MAXFILESIZE => 3_000_000, CURLOPT_ENCODING => '',
-      CURLOPT_USERAGENT => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36', CURLOPT_HTTPHEADER => ['Accept: text/html']]);
-    $html = curl_exec($ch); $code = curl_getinfo($ch, CURLINFO_HTTP_CODE); $loc = curl_getinfo($ch, CURLINFO_REDIRECT_URL); curl_close($ch);
+    curl_setopt_array($ch, [CURLOPT_RESOLVE => ["{$u['host']}:$port:$ip"], CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS, CURLOPT_RETURNTRANSFER => true,
+      CURLOPT_FOLLOWLOCATION => false, CURLOPT_TIMEOUT => 25, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_MAXFILESIZE => 5_000_000, CURLOPT_ENCODING => '',
+      CURLOPT_USERAGENT => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      CURLOPT_HTTPHEADER => ['Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language: en-US,en;q=0.9', 'Cache-Control: no-cache', 'Upgrade-Insecure-Requests: 1']]);
+    $html = curl_exec($ch); $code = curl_getinfo($ch, CURLINFO_HTTP_CODE); $loc = curl_getinfo($ch, CURLINFO_REDIRECT_URL); $cerr = curl_error($ch); curl_close($ch);
     if ($code >= 300 && $code < 400 && $loc) { $url = $loc; continue; }
-    if ($html === false || $code !== 200) return [null, "Could not open the page (HTTP $code)."];
+    if ($html === false) return [null, 'Could not connect to the site (' . ($cerr ?: 'network error') . ').'];
+    if (in_array($code, [401, 403, 429, 503], true)) return [null, "The site blocks automated readers (HTTP $code)."];
+    if ($code !== 200) return [null, "The page returned HTTP $code."];
     break;
   }
-  if (!isset($html) || !is_string($html)) return [null, 'Too many redirects.'];
+  if (!isset($html) || !is_string($html) || $code !== 200) return [null, 'Too many redirects.'];
   return parse_reference_html($html, $url);
 }
 function parse_reference_html(string $html, string $url): array {
   libxml_use_internal_errors(true); $d = new DOMDocument(); $d->loadHTML('<?xml encoding="utf-8"?>' . $html); $x = new DOMXPath($d);
-  foreach ($x->query('//script|//style|//noscript|//nav|//footer|//header|//aside|//form|//iframe|//svg') as $n) $n->parentNode->removeChild($n);
+  foreach ($x->query('//script|//style|//noscript|//nav|//footer|//aside|//form|//iframe|//svg|//header[not(ancestor::article) and not(ancestor::main)]') as $n) if ($n->parentNode) $n->parentNode->removeChild($n);
   $title = trim($x->evaluate('string(//title)')); $desc = trim($x->evaluate('string(//meta[@name="description"]/@content)'));
   $root = $x->query('//article')->item(0) ?: $x->query('//main')->item(0) ?: $d->getElementsByTagName('body')->item(0);
   $outline = []; foreach ($x->query('.//h1|.//h2|.//h3', $root) as $h) { $t = trim(preg_replace('/\s+/', ' ', $h->textContent)); if ($t !== '') $outline[] = strtoupper($h->nodeName) . ': ' . $t; }

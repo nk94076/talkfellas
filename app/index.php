@@ -142,7 +142,7 @@ if ($path === '') {
 </section>
 <?php endif; endif; ?>
 
-<?php $hc = (int)s('howto_cat'); $how = $hc ? posts('p.category_id=?', [$hc], 3) : []; if (s('show_howto') && $how): $hcat = array_values(array_filter(categories(), fn($c) => $c['id'] == $hc))[0] ?? null; ?>
+<?php $hc = (int)s('howto_cat'); $how = $hc ? posts(CAT_WHERE, [$hc, $hc], 3) : []; if (s('show_howto') && $how): $hcat = array_values(array_filter(categories(), fn($c) => $c['id'] == $hc))[0] ?? null; ?>
 <section class="container"><div class="howto">
   <div class="howto-intro"><?= tf_icon('gear', 30) ?><div><h2><a href="/category/<?= e($hcat['slug'] ?? '') ?>"><?= e(s('howto_title')) ?></a></h2><p><?= e(s('howto_text')) ?></p></div></div>
   <?php foreach ($how as $i => $p): ?><a class="howto-item" href="<?= e(post_url($p)) ?>"><span class="hi-ic"><?= $p['image'] ? '<img src="' . e($p['image']) . '" alt="" loading="lazy">' : tf_icon(['laptop', 'globe', 'bulb'][$i], 34) ?></span><b><?= e($p['title']) ?> <?= tf_icon('arrow', 14) ?></b></a><?php endforeach; ?>
@@ -203,7 +203,7 @@ if ($path === 'subscribe' && $_SERVER['REQUEST_METHOD'] === 'POST') {
 if ($path === 'blog') listing('Blog', 'Latest Articles', '1', [], '/blog', ['title' => 'Latest Articles', 'desc' => s('seo_home_desc')]);
 if (preg_match('#^category/([a-z0-9-]+)$#', $path, $m)) {
   $cat = array_values(array_filter(categories(), fn($c) => $c['slug'] === $m[1]))[0] ?? null; if (!$cat) not_found();
-  listing('Category', $cat['name'], 'p.category_id=?', [$cat['id']], '/category/' . $cat['slug'],
+  listing('Category', $cat['name'], CAT_WHERE, [$cat['id'], $cat['id']], '/category/' . $cat['slug'],
     ['title' => $cat['meta_title'] ?: $cat['name'], 'desc' => $cat['meta_desc'] ?: ($cat['description'] ?: 'Articles, reviews and guides about ' . $cat['name'] . '.'), 'image' => $cat['image'],
      'schema' => [['@context' => 'https://schema.org', '@type' => 'BreadcrumbList', 'itemListElement' => [['@type' => 'ListItem', 'position' => 1, 'name' => 'Home', 'item' => SITE_URL . '/'], ['@type' => 'ListItem', 'position' => 2, 'name' => $cat['name']]]]]],
     $cat['description']);
@@ -236,7 +236,7 @@ if ($path === 'feed.xml') {
 if ($path === 'llms.txt') { // map of the site for AI assistants (llmstxt.org)
   header('Content-Type: text/plain; charset=utf-8');
   echo '# ' . s('site_name') . "\n\n> " . s('seo_home_desc') . "\n\n";
-  foreach (categories() as $c) if ($c['n']) { echo "## {$c['name']}\n\n"; foreach (posts('p.category_id=?', [$c['id']], 30) as $p) echo '- [' . $p['title'] . '](' . SITE_URL . post_url($p) . ')' . ($p['excerpt'] ? ': ' . $p['excerpt'] : '') . "\n"; echo "\n"; }
+  foreach (categories() as $c) if ($c['n']) { echo "## {$c['name']}\n\n"; foreach (posts(CAT_WHERE, [$c['id'], $c['id']], 30) as $p) echo '- [' . $p['title'] . '](' . SITE_URL . post_url($p) . ')' . ($p['excerpt'] ? ': ' . $p['excerpt'] : '') . "\n"; echo "\n"; }
   $pg = db()->query("SELECT title, slug FROM posts WHERE type='page' AND status='published'")->fetchAll();
   if ($pg) { echo "## About\n\n"; foreach ($pg as $p) echo "- [{$p['title']}](" . SITE_URL . "/{$p['slug']})\n"; }
   exit;
@@ -256,25 +256,29 @@ if ($path === 'robots.txt') {
 
 /* ========== POST / PAGE ========== */
 if (preg_match('#^[a-z0-9-]+$#', $path)) {
-  $st = db()->prepare(POST_SELECT . " WHERE p.slug=? AND p.status='published' AND p.published_at<=?"); $st->execute([$path, now()]);
+  // Logged-in admins/editors can preview drafts and scheduled posts with ?preview=1
+  $preview = isset($_GET['preview']) && is_staff();
+  $st = db()->prepare(POST_SELECT . " WHERE p.slug=?" . ($preview ? '' : " AND p.status='published' AND p.published_at<=?")); $st->execute($preview ? [$path] : [$path, now()]);
   $p = $st->fetch() ?: not_found();
-  $seo = ['title' => $p['meta_title'] ?: $p['title'], 'desc' => $p['meta_desc'] ?: $p['excerpt'], 'image' => $p['og_image'] ?: $p['image'], 'canonical' => $p['canonical'], 'noindex' => $p['noindex']];
+  $isPreview = $p['status'] !== 'published' || $p['published_at'] > now();
+  $seo = ['title' => $p['meta_title'] ?: $p['title'], 'desc' => $p['meta_desc'] ?: $p['excerpt'], 'image' => $p['og_image'] ?: $p['image'], 'canonical' => $p['canonical'], 'noindex' => $p['noindex'] || $isPreview];
 
   if ($p['type'] === 'page') { head($seo); ?>
     <div class="container narrow"><article class="article"><h1 class="article-title"><?= e($p['title']) ?></h1>
       <?php if ($p['image']): ?><figure class="article-img"><img src="<?= e($p['image']) ?>" alt="<?= e($p['image_alt'] ?: $p['title']) ?>"></figure><?php endif; ?>
-      <div class="entry"><?= clean_html($p['content']) ?></div></article></div>
+      <div class="entry"><?= wrap_tables(clean_html($p['content'])) ?></div></article></div>
   <?php foot(); exit; }
 
   // count views (weekly + total), skip bots
-  if (!is_staff() && !preg_match('/bot|crawl|spider|slurp|preview/i', $_SERVER['HTTP_USER_AGENT'] ?? '')) {
+  if (!$isPreview && !is_staff() && !preg_match('/bot|crawl|spider|slurp|preview/i', $_SERVER['HTTP_USER_AGENT'] ?? '')) {
     $wk = date('oW');
     db()->prepare('UPDATE posts SET views=views+1, views_week=CASE WHEN views_wk=? THEN views_week+1 ELSE 1 END, views_wk=? WHERE id=?')->execute([$wk, $wk, $p['id']]);
   }
   $st = db()->prepare('SELECT * FROM products WHERE post_id=? ORDER BY rank'); $st->execute([$p['id']]); $products = $st->fetchAll();
-  [$intro] = with_toc(aff_links(clean_html($p['intro']), $p)); $body = clean_html($p['content']); $hasCta = str_contains($body, '{{cta}}');
-  [$content, $toc] = with_toc(aff_links($body, $p)); if (!$hasCta) $content .= cta_box($p);
-  $related = $p['category_id'] ? posts('p.category_id=? AND p.id<>?', [$p['category_id'], $p['id']], 3) : [];
+  [$intro] = with_toc(aff_links(clean_html($p['intro']), $p)); $body = md_tables_to_html(clean_html($p['content'])); $hasCta = str_contains($body, '{{cta}}');
+  [$content, $toc] = with_toc(wrap_tables(aff_links($body, $p))); if (!$hasCta) $content .= cta_box($p);
+  $rc = post_cat_ids((int)$p['id']) ?: ($p['category_id'] ? [(int)$p['category_id']] : []);
+  $related = $rc ? posts('p.id<>? AND (p.category_id IN (' . implode(',', $rc) . ') OR p.id IN (SELECT post_id FROM post_categories WHERE category_id IN (' . implode(',', $rc) . ')))', [$p['id']], 3) : [];
   $url = SITE_URL . post_url($p);
   $seo['type'] = 'article'; $seo['post_id'] = $p['id']; $seo['published'] = date('c', strtotime($p['published_at'])); $seo['modified'] = date('c', strtotime($p['updated_at']));
   $seo['schema'][] = ['@context' => 'https://schema.org', '@type' => 'BlogPosting', 'headline' => $p['title'], 'description' => $seo['desc'], 'mainEntityOfPage' => $url,
@@ -295,10 +299,11 @@ if (preg_match('#^[a-z0-9-]+$#', $path)) {
     'reviewRating' => ['@type' => 'Rating', 'ratingValue' => (float)$x['score'], 'bestRating' => (float)$x['score'] > 5 ? 10 : 5, 'worstRating' => 0], 'author' => ['@type' => 'Person', 'name' => $p['author_name'] ?: s('site_name')], 'publisher' => ['@type' => 'Organization', 'name' => s('site_name')]];
   if ($products) $seo['schema'][] = ['@context' => 'https://schema.org', '@type' => 'ItemList', 'itemListElement' => array_map(fn($x) => ['@type' => 'ListItem', 'position' => (int)$x['rank'], 'name' => $x['name']], $products)];
   head($seo); $rel = 'nofollow sponsored noopener'; ?>
+  <?php if ($isPreview): ?><div class="preview-bar">👁 Preview — this post is <b><?= $p['status'] === 'published' ? 'scheduled for ' . e(nice_date($p['published_at'], 'M j, Y g:i a')) : 'a draft' ?></b> and is not visible to visitors. <a href="/admin/?a=edit&id=<?= (int)$p['id'] ?>">Back to editor</a></div><?php endif; ?>
   <div class="container single-wrap">
     <article class="article">
       <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a><?php if ($p['cat_slug']): ?> / <a href="/category/<?= e($p['cat_slug']) ?>"><?= e($p['cat_name']) ?></a><?php endif; ?></nav>
-      <?= cat_label($p, 'pill') ?>
+      <?= cat_label($p, 'pill') ?><?php foreach (post_cats((int)$p['id']) as $oc) if ($oc['id'] != $p['category_id']): ?> <a class="pill pill-soft" href="/category/<?= e($oc['slug']) ?>"><?= e($oc['name']) ?></a><?php endif; ?>
       <h1 class="article-title"><?= e($p['title']) ?></h1>
       <?php if ($p['excerpt']): ?><p class="lead"><?= e($p['excerpt']) ?></p><?php endif; ?>
       <?= meta($p, true) ?><?php if ($p['updated_at'] > $p['published_at'] && substr($p['updated_at'], 0, 10) !== substr($p['published_at'], 0, 10)): ?><div class="meta"><span>Updated <?= e(nice_date($p['updated_at'])) ?></span></div><?php endif; ?>
