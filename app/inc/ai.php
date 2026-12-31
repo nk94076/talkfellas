@@ -30,7 +30,7 @@ function ai_budget(int $uid): array { // [limit (-1 = unlimited), spent, remaini
 }
 function ai_estimate(string $action): float { // expected cost of one request, from recent history
   $st = db()->prepare("SELECT AVG(cost) FROM (SELECT cost FROM ai_usage WHERE action=? AND ok=1 ORDER BY id DESC LIMIT 20)"); $st->execute([$action]);
-  $avg = (float)$st->fetchColumn(); $def = ['write' => 0.18, 'fix' => 0.15, 'audit' => 0.06, 'cluster' => 0.08, 'community' => 0.08, 'links' => 0.03, 'ctr' => 0.02][$action] ?? 0.05;
+  $avg = (float)$st->fetchColumn(); $action = preg_replace('/^agent:/', '', $action); $def = ['review' => 0.05, 'write' => 0.18, 'fix' => 0.15, 'audit' => 0.06, 'cluster' => 0.08, 'community' => 0.08, 'links' => 0.03, 'ctr' => 0.02][$action] ?? 0.05;
   return round(max($avg, $def * 0.5) * 1.1, 3);
 }
 function ai_total_left(): float { // site-wide monthly cap (0 = none)
@@ -43,6 +43,7 @@ function ai_call(string $system, string $prompt, int $maxTokens = 16000, string 
   $uid = (int)($_SESSION['uid'] ?? 0);
   [$lim, $spent, $left, $per] = ai_budget($uid);
   $need = ai_estimate($action);
+  $action = ($GLOBALS['AI_ACTION_PREFIX'] ?? '') . $action; // e.g. agent:fix when the autopilot runs
   if ($left < $need) return [null, 'Not enough AI budget for this (about $' . number_format($need, 2) . ' needed, $' . number_format(max(0, $left), 2) . ' left' . ($per === 'month' ? ' this month' : '') . '). Ask an administrator to increase your budget.'];
   if (ai_total_left() < $need) return [null, 'The site’s monthly AI budget is used up. Ask an administrator to increase it in Settings → AI & Tracking.'];
   $key = s('ai_api_key'); if ($key === '') return [null, 'No API key set (Settings → AI & Tracking).'];

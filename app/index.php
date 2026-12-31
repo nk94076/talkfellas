@@ -257,10 +257,14 @@ if ($path === 'robots.txt') {
 /* ========== POST / PAGE ========== */
 if (preg_match('#^[a-z0-9-]+$#', $path)) {
   // Logged-in admins/editors can preview drafts and scheduled posts with ?preview=1
-  $preview = isset($_GET['preview']) && is_staff();
+  $preview = (isset($_GET['preview']) || isset($_GET['preview_change'])) && is_staff();
   $st = db()->prepare(POST_SELECT . " WHERE p.slug=?" . ($preview ? '' : " AND p.status='published' AND p.published_at<=?")); $st->execute($preview ? [$path] : [$path, now()]);
   $p = $st->fetch() ?: not_found();
   $isPreview = $p['status'] !== 'published' || $p['published_at'] > now();
+  if (isset($_GET['preview_change']) && is_staff()) { // show an Autopilot suggestion in place of the live text
+    $cs = db()->prepare("SELECT after FROM agent_changes WHERE id=? AND post_id=?"); $cs->execute([(int)$_GET['preview_change'], $p['id']]);
+    if ($af = json_decode((string)$cs->fetchColumn(), true)) { $p = array_merge($p, array_intersect_key($af, array_flip(['intro', 'content', 'meta_title', 'meta_desc', 'excerpt', 'focus_kw']))); $isPreview = true; $p['_suggestion'] = true; }
+  }
   $seo = ['title' => $p['meta_title'] ?: $p['title'], 'desc' => $p['meta_desc'] ?: $p['excerpt'], 'image' => $p['og_image'] ?: $p['image'], 'canonical' => $p['canonical'], 'noindex' => $p['noindex'] || $isPreview];
 
   if ($p['type'] === 'page') { head($seo); ?>
@@ -299,7 +303,7 @@ if (preg_match('#^[a-z0-9-]+$#', $path)) {
     'reviewRating' => ['@type' => 'Rating', 'ratingValue' => (float)$x['score'], 'bestRating' => (float)$x['score'] > 5 ? 10 : 5, 'worstRating' => 0], 'author' => ['@type' => 'Person', 'name' => $p['author_name'] ?: s('site_name')], 'publisher' => ['@type' => 'Organization', 'name' => s('site_name')]];
   if ($products) $seo['schema'][] = ['@context' => 'https://schema.org', '@type' => 'ItemList', 'itemListElement' => array_map(fn($x) => ['@type' => 'ListItem', 'position' => (int)$x['rank'], 'name' => $x['name']], $products)];
   head($seo); $rel = 'nofollow sponsored noopener'; ?>
-  <?php if ($isPreview): ?><div class="preview-bar">👁 Preview — this post is <b><?= $p['status'] === 'published' ? 'scheduled for ' . e(nice_date($p['published_at'], 'M j, Y g:i a')) : 'a draft' ?></b> and is not visible to visitors. <a href="/admin/?a=edit&id=<?= (int)$p['id'] ?>">Back to editor</a></div><?php endif; ?>
+  <?php if (!empty($p['_suggestion'])): ?><div class="preview-bar">🤖 Preview of an Autopilot suggestion — visitors still see the current version. <a href="/admin/?a=autopilot">Back to review</a></div><?php elseif ($isPreview): ?><div class="preview-bar">👁 Preview — this post is <b><?= $p['status'] === 'published' ? 'scheduled for ' . e(nice_date($p['published_at'], 'M j, Y g:i a')) : 'a draft' ?></b> and is not visible to visitors. <a href="/admin/?a=edit&id=<?= (int)$p['id'] ?>">Back to editor</a></div><?php endif; ?>
   <div class="container single-wrap">
     <article class="article">
       <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a><?php if ($p['cat_slug']): ?> / <a href="/category/<?= e($p['cat_slug']) ?>"><?= e($p['cat_name']) ?></a><?php endif; ?></nav>

@@ -48,7 +48,7 @@ function defaults(): array {
     'seo_org_name' => 'Talk Fellas', 'seo_org_logo' => '',
     'robots_extra' => '',
     'ai_api_key' => '', 'ai_model' => 'claude-opus-5-5', 'ai_words' => '1500', 'ai_language' => 'English', 'ai_tone' => 'friendly, helpful and trustworthy',
-    'cta_eyebrow' => 'READY TO EXPLORE?', 'track_clicks' => '1', 'ai_autofix' => '1', 'ai_total_budget' => '0', 'gsc_sa' => '', 'gsc_property' => '', 'indexnow_on' => '1', 'img_webp' => '1', 'ai_research' => '1',
+    'cta_eyebrow' => 'READY TO EXPLORE?', 'track_clicks' => '1', 'ai_autofix' => '1', 'ai_total_budget' => '0', 'gsc_sa' => '', 'gsc_property' => '', 'indexnow_on' => '1', 'img_webp' => '1', 'ai_research' => '1', 'agent_on' => '0', 'agent_max_fixes' => '3', 'agent_max_new' => '1', 'agent_daily_budget' => '2', 'agent_min_score' => '80', 'agent_links' => '1', 'agent_report_email' => '', 'reviewer_on' => '0', 'reviewer_publish_new' => '0',
   ];
 }
 function s(string $k): string {
